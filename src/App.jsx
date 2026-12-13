@@ -1,0 +1,1363 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import {
+  collectors as initialCollectors,
+  demoAccounts,
+  initialAlerts,
+  initialBins,
+  members,
+  rewards,
+  roles,
+} from './data.js';
+
+const publicDemo = import.meta.env.MODE === 'public-demo';
+
+const adminNav = [
+  { id: 'overview', label: 'Tổng quan', icon: 'space_dashboard', group: 'Vận hành' },
+  { id: 'map', label: 'Bản đồ thùng', icon: 'map', group: 'Vận hành' },
+  { id: 'alerts', label: 'Cảnh báo', icon: 'notifications', group: 'Vận hành' },
+  { id: 'route', label: 'Lộ trình', icon: 'alt_route', group: 'Vận hành' },
+  { id: 'image-analysis', label: 'Phân tích hình ảnh', icon: 'image_search', group: 'Vận hành' },
+  { id: 'stats', label: 'Thống kê', icon: 'bar_chart', group: 'Quản lý' },
+  { id: 'devices', label: 'Thiết bị', icon: 'delete_sweep', group: 'Quản lý' },
+  { id: 'users', label: 'Người dùng', icon: 'group', group: 'Quản lý' },
+  { id: 'collectors', label: 'Đơn vị thu gom', icon: 'local_shipping', group: 'Quản lý' },
+  { id: 'about', label: 'Hướng dẫn', icon: 'eco', group: 'Thông tin' },
+];
+
+const collectorNav = adminNav.filter(({ id }) =>
+  ['overview', 'map', 'alerts', 'route', 'image-analysis', 'about'].includes(id),
+);
+const userNav = [
+  { id: 'find', label: 'Tìm điểm thu gom', icon: 'travel_explore', group: 'Khám phá' },
+  { id: 'profile', label: 'Hồ sơ của tôi', icon: 'account_circle', group: 'Tài khoản' },
+  { id: 'about', label: 'Hướng dẫn phân loại', icon: 'eco', group: 'Thông tin' },
+];
+
+const pageTitles = {
+  overview: 'Tổng quan vận hành',
+  map: 'Bản đồ thùng rác',
+  alerts: 'Cảnh báo',
+  route: 'Lộ trình thu gom',
+  'image-analysis': 'Phân tích hình ảnh',
+  stats: 'Thống kê & báo cáo',
+  devices: 'Quản lý thiết bị',
+  users: 'Quản lý người dùng',
+  collectors: 'Đơn vị thu gom',
+  find: 'Điểm thu gom gần bạn',
+  profile: 'Hồ sơ của tôi',
+  about: 'Cùng nhau sống xanh',
+  place: 'Chi tiết điểm thu gom',
+  bin: 'Chi tiết thiết bị',
+};
+
+function googleMapsDirectionsUrl(bins) {
+  if (!bins.length) return '';
+  const destination = bins[bins.length - 1];
+  const waypoints = bins.slice(0, -1).map((bin) => `${bin.lat},${bin.lng}`).join('|');
+  const params = new URLSearchParams({
+    api: '1',
+    destination: `${destination.lat},${destination.lng}`,
+    travelmode: 'driving',
+  });
+  if (waypoints) params.set('waypoints', waypoints);
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+function Icon({ name, className = '' }) {
+  return <span aria-hidden="true" className={`material-symbols-rounded ${className}`}>{name}</span>;
+}
+
+function Status({ children, tone = 'green' }) {
+  return <span className={`status status-${tone}`}><i />{children}</span>;
+}
+
+function Button({ children, variant = '', className = '', ...props }) {
+  return <button className={`button ${variant ? `button-${variant}` : ''} ${className}`} {...props}>{children}</button>;
+}
+
+async function readApiResponse(response) {
+  const body = await response.text();
+  let payload = null;
+  if (body) {
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      if (response.ok) throw new Error('API trả về dữ liệu không phải JSON hợp lệ.');
+    }
+  }
+  if (!response.ok) {
+    throw new Error(payload?.error || `API trả về mã ${response.status}.`);
+  }
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('API không trả về dữ liệu hợp lệ.');
+  }
+  return payload;
+}
+
+function Metric({ label, value, note, icon, tone = 'green' }) {
+  return (
+    <article className="card metric-card">
+      <div className={`metric-icon tone-${tone}`}><Icon name={icon} /></div>
+      <div className="metric-copy">
+        <p>{label}</p>
+        <strong>{value}</strong>
+        <span>{note}</span>
+      </div>
+    </article>
+  );
+}
+
+function PageIntro({ eyebrow, title, description, action }) {
+  return (
+    <div className="page-intro">
+      <div>
+        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function Chart({ type = 'line', compact = false }) {
+  const values = type === 'bars'
+    ? [38, 55, 42, 69, 48, 77, 60, 88, 52, 72, 94, 65]
+    : [31, 44, 38, 55, 48, 65, 53, 71, 62, 82, 72, 91];
+  const points = values.map((value, index) => `${24 + index * 54},${150 - value}`).join(' ');
+  const labels = compact
+    ? ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
+    : ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
+
+  return (
+    <div className={`chart-wrap ${compact ? 'chart-compact' : ''}`}>
+      <div className="chart-y-labels"><span>100%</span><span>75%</span><span>50%</span><span>25%</span></div>
+      <svg className="chart" viewBox="0 0 640 180" role="img" aria-label="Biểu đồ dữ liệu demo">
+        <defs>
+          <linearGradient id={`chart-fill-${type}-${compact}`} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#36a875" stopOpacity=".22" />
+            <stop offset="100%" stopColor="#36a875" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {[30, 65, 100, 135].map((y) => <line key={y} x1="20" x2="630" y1={y} y2={y} className="chart-grid" />)}
+        {type === 'bars'
+          ? values.map((value, index) => (
+            <rect key={index} x={29 + index * 51} y={150 - value} width="25" height={value} rx="6" className="chart-bar" />
+          ))
+          : <>
+            <polygon points={`24,150 ${points} 618,150`} fill={`url(#chart-fill-${type}-${compact})`} />
+            <polyline points={points} className="chart-line" />
+            {values.map((value, index) => <circle key={index} cx={24 + index * 54} cy={150 - value} r="3.5" className="chart-dot" />)}
+          </>}
+        {labels.map((label, index) => <text key={label} x={24 + index * (580 / (labels.length - 1))} y="174" textAnchor="middle" className="chart-label">{label}</text>)}
+      </svg>
+    </div>
+  );
+}
+
+function MapPanel({ bins, onSelect, large = false, routePoints = null }) {
+  const mapElement = useRef(null);
+  const mapInstance = useRef(null);
+  const markerLayer = useRef(null);
+  const routeLayer = useRef(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  useEffect(() => {
+    if (!mapElement.current) return undefined;
+
+    const map = L.map(mapElement.current, {
+      zoomControl: true,
+      attributionControl: true,
+      minZoom: 11,
+      maxZoom: 19,
+    }).setView([16.06, 108.2], 12);
+
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: '&copy; Esri',
+      maxZoom: 19,
+      crossOrigin: true,
+    }).addTo(map);
+
+    mapInstance.current = map;
+    const resizeFrame = requestAnimationFrame(() => map.invalidateSize(true));
+
+    return () => {
+      cancelAnimationFrame(resizeFrame);
+      markerLayer.current?.remove();
+      markerLayer.current = null;
+      map.remove();
+      mapInstance.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!map) return;
+
+    markerLayer.current?.remove();
+    const layer = L.featureGroup();
+    bins.forEach((bin) => {
+      const color = bin.status === 'Offline'
+        ? '#6B7C8F'
+        : bin.fill >= 80
+          ? '#FF5A6A'
+          : bin.fill >= 60
+            ? '#FBBF24'
+            : '#34D399';
+      const label = document.createElement('span');
+      label.textContent = bin.name;
+
+      const popup = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = bin.name;
+      const details = document.createElement('div');
+      details.textContent = `Mức đầy: ${Math.round(bin.fill)}% · ${bin.status}`;
+      popup.append(title, details);
+
+      if (onSelectRef.current) {
+        const detailButton = document.createElement('button');
+        detailButton.className = 'map-popup-link';
+        detailButton.type = 'button';
+        detailButton.textContent = 'Xem chi tiết';
+        detailButton.addEventListener('click', () => onSelectRef.current?.(bin));
+        popup.append(detailButton);
+      }
+
+      L.circleMarker([bin.lat, bin.lng], {
+        radius: 11,
+        weight: 2,
+        color: '#fff',
+        fillColor: color,
+        fillOpacity: 0.95,
+      })
+        .bindTooltip(label, {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -10],
+          className: 'ebin-map-label',
+        })
+        .bindPopup(popup)
+        .addTo(layer);
+    });
+
+    layer.addTo(map);
+    markerLayer.current = layer;
+    if (bins.length > 1) {
+      map.fitBounds(layer.getBounds().pad(0.18), { maxZoom: 14, animate: false });
+    } else if (bins.length === 1) {
+      map.setView([bins[0].lat, bins[0].lng], 14, { animate: false });
+    }
+    requestAnimationFrame(() => map.invalidateSize(true));
+  }, [bins]);
+
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!map || !routePoints?.length) return undefined;
+
+    routeLayer.current?.remove();
+    const line = L.polyline(routePoints, {
+      color: '#2563EB',
+      weight: 5,
+      opacity: 0.82,
+      dashArray: '8 7',
+    }).addTo(map);
+    routeLayer.current = line;
+    map.fitBounds(line.getBounds().pad(0.18), { maxZoom: 15, animate: false });
+    requestAnimationFrame(() => map.invalidateSize(true));
+
+    return () => {
+      line.remove();
+      if (routeLayer.current === line) routeLayer.current = null;
+    };
+  }, [routePoints]);
+
+  return (
+    <div className={`map-canvas ${large ? 'map-large' : ''}`} ref={mapElement} role="region" aria-label="Bản đồ thùng rác tại Đà Nẵng">
+      <div className="map-legend"><span><i className="legend-green" /> Bình thường</span><span><i className="legend-amber" /> Gần đầy</span><span><i className="legend-red" /> Đầy</span><span><i className="legend-gray" /> Offline</span></div>
+    </div>
+  );
+}
+
+function App() {
+  const [role, setRole] = useState(null);
+  const [page, setPage] = useState('login');
+  const [user, setUser] = useState(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [bins, setBins] = useState(initialBins);
+  const [alerts, setAlerts] = useState(initialAlerts);
+  const [collectorList, setCollectorList] = useState(initialCollectors);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('Tất cả');
+  const [alertFilter, setAlertFilter] = useState('Chưa xử lý');
+  const [toast, setToast] = useState('');
+  const [selectedBin, setSelectedBin] = useState(null);
+  const [selectedRoute, setSelectedRoute] = useState(['ebin-01']);
+  const [profileTab, setProfileTab] = useState('Đổi quà');
+  const roleNav = role === 'user' ? userNav : role === 'collector' ? collectorNav : adminNav;
+  const nav = publicDemo ? roleNav.filter(({ id }) => id !== 'image-analysis') : roleNav;
+
+  const filteredPlaces = useMemo(() => bins
+    .filter((bin) => {
+      const matchesSearch = `${bin.name} ${bin.address}`.toLocaleLowerCase('vi').includes(search.toLocaleLowerCase('vi'));
+      const matchesStatus = statusFilter === 'Tất cả'
+        || (statusFilter === 'Đang tiếp nhận' && bin.status !== 'Offline' && bin.status !== 'Đầy')
+        || bin.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    })
+    .sort((a, b) => a.fill - b.fill), [bins, search, statusFilter]);
+
+  const notify = (message) => {
+    setToast(message);
+    window.clearTimeout(notify.timeout);
+    notify.timeout = window.setTimeout(() => setToast(''), 2600);
+  };
+
+  const openDemo = (account) => {
+    setRole(account.role);
+    setUser(account);
+    setPage(account.role === 'user' ? 'find' : 'overview');
+    setMobileMenu(false);
+  };
+
+  const selectRole = (nextRole) => {
+    setRole(nextRole);
+    setUser(demoAccounts.find((account) => account.role === nextRole));
+    setSelectedBin(null);
+    setPage(nextRole === 'user' ? 'find' : 'overview');
+  };
+
+  const navigate = (nextPage) => {
+    setPage(nextPage);
+    setSelectedBin(null);
+    setMobileMenu(false);
+  };
+
+  const openSelectedBin = () => {
+    setPage(role === 'user' ? 'place' : 'bin');
+    setMobileMenu(false);
+  };
+
+  const resolveAlert = (id) => {
+    setAlerts((current) => current.map((alert) => alert.id === id ? { ...alert, done: true } : alert));
+    notify('Đã cập nhật trạng thái cảnh báo.');
+  };
+
+  const collectBin = (bin) => {
+    setBins((current) => current.map((item) => item.id === bin.id
+      ? { ...item, fill: 8, status: 'Bình thường' }
+      : item));
+    setSelectedBin((current) => current?.id === bin.id
+      ? { ...current, fill: 8, status: 'Bình thường' }
+      : current);
+    notify(`Đã ghi nhận thu gom tại ${bin.name}.`);
+  };
+
+  const updateBinTelemetry = useCallback((telemetry) => {
+    const fill = telemetry.fillPercent;
+    const status = !telemetry.online
+      ? 'Offline'
+      : fill === null
+        ? 'Bình thường'
+        : fill >= 85
+          ? 'Đầy'
+          : fill >= 60
+            ? 'Gần đầy'
+            : 'Bình thường';
+    const update = (bin) => ({ ...bin, ...(fill === null ? {} : { fill }), status });
+    setBins((current) => current.map(update));
+    setSelectedBin((current) => current ? update(current) : current);
+  }, []);
+
+  const handleSignIn = (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const account = demoAccounts.find((item) => item.email === formData.get('email') && item.password === formData.get('password'));
+    if (!account) {
+      notify('Thông tin đăng nhập demo chưa chính xác.');
+      return;
+    }
+    openDemo(account);
+  };
+
+  const renderPage = () => {
+    if (page === 'login') return <LoginPage onLogin={handleSignIn} onDemo={openDemo} />;
+    if (page === 'overview') return <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />;
+    if (page === 'map') return <MapPage bins={bins} onSelect={setSelectedBin} />;
+    if (page === 'alerts') return <AlertsPage alerts={alerts} filter={alertFilter} setFilter={setAlertFilter} onResolve={resolveAlert} onSelectBin={setSelectedBin} />;
+    if (page === 'route') return <RoutePage bins={bins} selected={selectedRoute} setSelected={setSelectedRoute} onCollect={collectBin} onNotify={notify} />;
+    if (page === 'image-analysis') return publicDemo
+      ? <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />
+      : <ImageAnalysisPage />;
+    if (page === 'stats') return <StatsPage />;
+    if (page === 'devices') return <DevicesPage bins={bins} setBins={setBins} onNotify={notify} onSelect={setSelectedBin} />;
+    if (page === 'users') return <UsersPage />;
+    if (page === 'collectors') return <CollectorsPage collectors={collectorList} setCollectors={setCollectorList} onNotify={notify} />;
+    if (page === 'find') return <FindPage bins={filteredPlaces} search={search} setSearch={setSearch} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onSelect={setSelectedBin} />;
+    if (page === 'profile') return <ProfilePage tab={profileTab} setTab={setProfileTab} onNotify={notify} />;
+    if (page === 'about') return <AboutPage />;
+    if (page === 'bin' && selectedBin) return <BinPage bin={selectedBin} onBack={() => navigate(role === 'user' ? 'find' : 'overview')} onCollect={collectBin} onNotify={notify} onTelemetry={updateBinTelemetry} />;
+    if (page === 'place' && selectedBin) return <PlacePage bin={selectedBin} onBack={() => navigate('find')} onNotify={notify} />;
+    return <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />;
+  };
+
+  if (!role) return <div className="login-shell">{renderPage()}{toast && <div className="toast"><Icon name="info" />{toast}</div>}</div>;
+
+  const currentTitle = pageTitles[page] || pageTitles.overview;
+  const groupedNav = nav.reduce((groups, item) => {
+    (groups[item.group] ||= []).push(item);
+    return groups;
+  }, {});
+
+  return (
+    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
+      {mobileMenu && <button className="mobile-scrim" aria-label="Đóng menu" onClick={() => setMobileMenu(false)} />}
+      <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
+        <div className="brand-row">
+          <div className="brand-mark"><Icon name="recycling" /></div>
+          <div className="brand-name"><b>SMART E-BIN</b><span>Waste, reimagined.</span></div>
+          <button className="icon-button collapse-button" aria-label="Thu gọn menu" onClick={() => setCollapsed(!collapsed)}><Icon name="left_panel_close" /></button>
+        </div>
+        <div className="workspace-switch"><span className="workspace-avatar"><Icon name="apartment" /></span><span><b>Đà Nẵng</b><small>Không gian làm việc</small></span><Icon name="unfold_more" className="workspace-chevron" /></div>
+        <nav className="side-nav" aria-label="Điều hướng chính">
+          {Object.entries(groupedNav).map(([group, entries]) => (
+            <div className="nav-section" key={group}>
+              <span className="nav-heading">{group}</span>
+              {entries.map((item) => (
+                <button key={item.id} className={`nav-link ${page === item.id ? 'nav-active' : ''}`} onClick={() => navigate(item.id)} title={item.label}>
+                  <Icon name={item.icon} />
+                  <span>{item.label}</span>
+                  {item.id === 'alerts' && alerts.some((alert) => !alert.done) && <i className="nav-count">{alerts.filter((alert) => !alert.done).length}</i>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="connection-card"><span className="connection-dot" /><span><b>Chế độ demo</b><small>API chưa kết nối</small></span><Icon name="more_horiz" /></div>
+          <div className="sidebar-user">
+            <span className="user-avatar">{user?.name?.split(' ').slice(-2).map((part) => part[0]).join('')}</span>
+            <span className="user-meta"><b>{user?.name}</b><small>{roles[role].label}</small></span>
+            <button className="icon-button" title="Đăng xuất" onClick={() => { setRole(null); setUser(null); setPage('login'); }}><Icon name="logout" /></button>
+          </div>
+        </div>
+      </aside>
+
+      <section className="main-column">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button className="icon-button mobile-menu-button" aria-label="Mở menu" onClick={() => setMobileMenu(true)}><Icon name="menu" /></button>
+            <div className="breadcrumbs"><span>Smart E-Bin</span><Icon name="chevron_right" /><b>{currentTitle}</b></div>
+          </div>
+          <div className="topbar-actions">
+            <label className="role-picker"><Icon name={roles[role].icon} /><select aria-label="Chọn vai trò demo" value={role} onChange={(event) => selectRole(event.target.value)}>{Object.entries(roles).map(([key, item]) => <option value={key} key={key}>{item.label}</option>)}</select><Icon name="expand_more" /></label>
+            <button className="icon-button notification-button" aria-label="Xem cảnh báo" onClick={() => navigate('alerts')}><Icon name="notifications" />{alerts.some((alert) => !alert.done) && <i />}</button>
+            <div className="topbar-date"><span>Hôm nay</span><b>{new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date())}</b></div>
+          </div>
+        </header>
+        <main className="content-area">{renderPage()}</main>
+      </section>
+      {selectedBin && (page === 'overview' || page === 'map' || page === 'alerts' || page === 'devices' || page === 'find')
+        && <BinQuickView bin={selectedBin} role={role} onClose={() => setSelectedBin(null)} onOpen={openSelectedBin} />}
+      {toast && <div className="toast"><Icon name="check_circle" />{toast}</div>}
+    </div>
+  );
+}
+
+function LoginPage({ onLogin, onDemo }) {
+  return (
+    <div className="login-layout">
+      <section className="login-story">
+        <div className="login-brand"><span className="brand-mark"><Icon name="recycling" /></span><b>SMART E-BIN</b></div>
+        <div className="story-copy">
+          <span className="eyebrow">MỘT THÀNH PHỐ XANH HƠN</span>
+          <h1>Rác thải điện tử.<br /><em>Giải pháp thông minh.</em></h1>
+          <p>Kết nối cộng đồng, điểm thu gom và đơn vị xử lý để mỗi thiết bị cũ có một hành trình mới.</p>
+        </div>
+        <div className="story-art">
+          <div className="story-orbit orbit-one" /><div className="story-orbit orbit-two" />
+          <div className="story-bin"><Icon name="delete" /><span>SMART<br />E-BIN</span></div>
+          <span className="floating-chip chip-one"><Icon name="eco" /> Tái chế đúng cách</span>
+          <span className="floating-chip chip-two"><Icon name="monitoring" /> Thành phố thông minh</span>
+        </div>
+        <span className="story-footnote">♻  Giảm rác thải · Tăng giá trị tuần hoàn</span>
+      </section>
+      <section className="login-panel">
+        <div className="login-form-wrap">
+          <span className="eyebrow">CHÀO MỪNG TRỞ LẠI</span>
+          <h2>Đăng nhập hệ thống</h2>
+          <p className="login-subtitle">Sử dụng tài khoản demo để khám phá giao diện.</p>
+          <form onSubmit={onLogin}>
+            <label htmlFor="email">Email</label>
+            <div className="input-with-icon"><Icon name="mail" /><input autoComplete="username" id="email" name="email" type="email" placeholder="name@example.com" required /></div>
+            <label htmlFor="password">Mật khẩu</label>
+            <div className="input-with-icon"><Icon name="lock" /><input autoComplete="current-password" id="password" name="password" type="password" placeholder="Nhập mật khẩu" required /></div>
+            <div className="login-options"><label className="check-label"><input type="checkbox" /> Ghi nhớ đăng nhập</label><a href="#demo">Quên mật khẩu?</a></div>
+            <Button variant="primary" className="login-submit" type="submit">Đăng nhập <Icon name="arrow_forward" /></Button>
+          </form>
+          <div className="demo-divider"><span />Tài khoản dùng thử<span /></div>
+          <div className="demo-accounts">
+            {demoAccounts.map((account) => (
+              <button key={account.role} onClick={() => onDemo(account)} className="demo-account">
+                <span className={`demo-avatar demo-${account.role}`}><Icon name={roles[account.role].icon} /></span>
+                <span><b>{roles[account.role].shortLabel}</b><small>{account.email}</small></span>
+                <Icon name="arrow_outward" className="demo-arrow" />
+              </button>
+            ))}
+          </div>
+          <p className="api-note"><Icon name="info" /> Đây là bản giao diện demo; API Flask sẽ được tích hợp sau.</p>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function OverviewPage({ role, bins, alerts, onNavigate, onSelect }) {
+  const onlineBins = bins.filter((bin) => bin.status !== 'Offline');
+  const urgent = [...onlineBins].sort((a, b) => b.fill - a.fill).slice(0, 4);
+  const isCollector = role === 'collector';
+  return (
+    <>
+      <PageIntro
+        eyebrow={isCollector ? 'TRUNG TÂM ĐIỀU PHỐI' : 'TỔNG QUAN HỆ THỐNG'}
+        title={isCollector ? 'Sẵn sàng cho một ngày xanh?' : 'Chào buổi sáng, Quản trị viên'}
+        description={isCollector ? 'Theo dõi điểm cần thu gom và sắp xếp lộ trình hiệu quả.' : 'Đây là tình hình hoạt động của hệ thống Smart E-Bin hôm nay.'}
+        action={<Button onClick={() => onNavigate(isCollector ? 'route' : 'devices')}><Icon name={isCollector ? 'alt_route' : 'add'} />{isCollector ? 'Tạo lộ trình' : 'Thêm thiết bị'}</Button>}
+      />
+      <div className="metrics-grid">
+        <Metric label="Tổng số thùng" value={bins.length} note="đang quản lý" icon="delete_sweep" />
+        <Metric label="Cần thu gom" value={onlineBins.filter((bin) => bin.fill >= 80).length} note="đạt ngưỡng cảnh báo" icon="priority_high" tone="amber" />
+        <Metric label="Đang hoạt động" value={`${onlineBins.length}/${bins.length}`} note="kết nối ổn định" icon="sensors" tone="blue" />
+        <Metric label="Rác đã thu gom" value="248 kg" note="tăng 12% tháng này" icon="recycling" tone="purple" />
+      </div>
+      <div className="dashboard-grid">
+        <section className="card map-card">
+          <div className="section-heading"><div><h2>Bản đồ điểm thu gom</h2><p>Theo dõi trạng thái thùng theo thời gian thực</p></div><button className="text-button" onClick={() => onNavigate('map')}>Xem bản đồ <Icon name="arrow_forward" /></button></div>
+          <MapPanel bins={bins} onSelect={onSelect} />
+        </section>
+        <section className="card priority-card">
+          <div className="section-heading"><div><h2>Ưu tiên thu gom</h2><p>Các thùng cần được xử lý sớm</p></div><button className="icon-button" aria-label="Xem tất cả" onClick={() => onNavigate('route')}><Icon name="arrow_outward" /></button></div>
+          <div className="priority-list">{urgent.map((bin, index) => (
+            <button key={bin.id} className="priority-item" onClick={() => onSelect(bin)}>
+              <span className={`priority-index ${index === 0 ? 'priority-highlight' : ''}`}>0{index + 1}</span>
+              <span className="priority-copy"><b>{bin.name}</b><small><Icon name="location_on" />{bin.address.split(',').slice(-2).join(',')}</small></span>
+              <span className={`fill-number ${bin.fill >= 80 ? 'text-red' : bin.fill >= 60 ? 'text-amber' : ''}`}>{bin.fill}%</span>
+            </button>
+          ))}</div>
+          <button className="button button-quiet full-width" onClick={() => onNavigate('route')}>Mở danh sách lộ trình <Icon name="arrow_forward" /></button>
+        </section>
+      </div>
+      <div className="lower-grid">
+        <section className="card">
+          <div className="section-heading"><div><h2>Mức đầy trung bình</h2><p>Thay đổi trong 24 giờ qua</p></div><span className="mini-select">24 giờ <Icon name="expand_more" /></span></div>
+          <Chart />
+        </section>
+        <section className="card activity-card">
+          <div className="section-heading"><div><h2>Hoạt động gần đây</h2><p>Cập nhật mới nhất trong hệ thống</p></div><button className="text-button" onClick={() => onNavigate('alerts')}>Tất cả <Icon name="arrow_forward" /></button></div>
+          <div className="activity-list">
+            <Activity icon="delete" tone="red" title="Thùng đạt ngưỡng đầy" detail="Vincom Plaza · Mức đầy 92%" time="2 phút trước" />
+            <Activity icon="local_shipping" tone="green" title="Hoàn tất thu gom" detail="Chợ Cồn · Đơn vị Môi trường ĐN" time="38 phút trước" />
+            <Activity icon="sensors_off" tone="amber" title="Thiết bị mất kết nối" detail="Sân bay Đà Nẵng" time="1 giờ trước" />
+          </div>
+        </section>
+      </div>
+      <div className="dashboard-footer-note"><Icon name="verified_user" /> Hệ thống đang ở chế độ xem trước. Dữ liệu hiển thị là dữ liệu mẫu.</div>
+      <span className="sr-only">{alerts.filter((alert) => !alert.done).length} cảnh báo đang mở</span>
+    </>
+  );
+}
+
+function Activity({ icon, tone, title, detail, time }) {
+  return <div className="activity-item"><span className={`activity-icon activity-${tone}`}><Icon name={icon} /></span><span className="activity-copy"><b>{title}</b><small>{detail}</small></span><time>{time}</time></div>;
+}
+
+function MapPage({ bins, onSelect }) {
+  return <><PageIntro eyebrow="GIÁM SÁT TRỰC QUAN" title="Bản đồ thùng rác" description="Vị trí và tình trạng các điểm thu gom tại Đà Nẵng." action={<Button><Icon name="filter_list" />Bộ lọc</Button>} /><section className="card full-map-card"><div className="section-heading"><div><h2>Tất cả điểm thu gom</h2><p>{bins.length} thiết bị trên bản đồ</p></div><Status>Đang cập nhật</Status></div><MapPanel bins={bins} onSelect={onSelect} large /></section></>;
+}
+
+function AlertsPage({ alerts, filter, setFilter, onResolve, onSelectBin }) {
+  const visible = alerts.filter((alert) => filter === 'Tất cả' || !alert.done);
+  return (
+    <>
+      <PageIntro eyebrow="THEO DÕI THIẾT BỊ" title="Trung tâm cảnh báo" description="Kiểm tra và xử lý các tình huống cần chú ý." action={<Button><Icon name="tune" />Tùy chỉnh cảnh báo</Button>} />
+      <div className="alert-summary">
+        <Metric label="Chưa xử lý" value={alerts.filter((alert) => !alert.done).length} note="cần được kiểm tra" icon="notifications_active" tone="red" />
+        <Metric label="Khẩn cấp" value={alerts.filter((alert) => alert.level === 'Khẩn cấp' && !alert.done).length} note="ưu tiên xử lý ngay" icon="error" tone="amber" />
+        <Metric label="Đã xử lý hôm nay" value={12 + alerts.filter((alert) => alert.done).length} note="trong 24 giờ qua" icon="task_alt" />
+      </div>
+      <section className="card table-card">
+        <div className="table-toolbar"><div><h2>Danh sách cảnh báo</h2><p>{visible.length} mục được hiển thị</p></div><div className="segmented-control">{['Chưa xử lý', 'Tất cả'].map((item) => <button key={item} className={filter === item ? 'selected' : ''} onClick={() => setFilter(item)}>{item}</button>)}</div></div>
+        <div className="table-scroll"><table><thead><tr><th>Loại cảnh báo</th><th>Thiết bị</th><th>Mức độ</th><th>Thời gian</th><th>Trạng thái</th><th /></tr></thead><tbody>
+          {visible.map((alert) => {
+            const bin = initialBins.find((item) => item.id === alert.binId);
+            return <tr key={alert.id}><td><b>{alert.type}</b><small className="table-subtitle">{alert.message}</small></td><td><button className="table-link" onClick={() => bin && onSelectBin(bin)}>{bin?.name || alert.binId}</button></td><td><Status tone={alert.level === 'Khẩn cấp' ? 'red' : alert.level === 'Cảnh báo' ? 'amber' : 'blue'}>{alert.level}</Status></td><td>{alert.time}</td><td>{alert.done ? <Status>Đã xử lý</Status> : <Status tone="amber">Đang chờ</Status>}</td><td>{!alert.done && <Button className="small-button" onClick={() => onResolve(alert.id)}>Xử lý</Button>}</td></tr>;
+          })}
+        </tbody></table></div>
+      </section>
+    </>
+  );
+}
+
+function RoutePage({ bins, selected, setSelected, onCollect, onNotify }) {
+  const [routeResult, setRouteResult] = useState(null);
+  const [routing, setRouting] = useState(false);
+  const [routeError, setRouteError] = useState('');
+  const candidates = bins.filter((bin) => bin.status !== 'Offline').sort((a, b) => b.fill - a.fill);
+  const selectedBins = candidates.filter((bin) => selected.includes(bin.id));
+  const stops = routeResult?.stops || selectedBins.map((bin) => ({ bin, distanceMeters: null }));
+
+  const clearRoute = () => {
+    setRouteResult(null);
+    setRouteError('');
+  };
+
+  const toggle = (id) => {
+    clearRoute();
+    setSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+  };
+
+  const createRoute = async () => {
+    if (!selectedBins.length) return;
+
+    setRouting(true);
+    setRouteError('');
+    setRouteResult(null);
+
+    if (selectedBins.length === 1) {
+      setRouteResult({
+        stops: [{ bin: selectedBins[0], distanceMeters: null }],
+        points: [],
+        distanceKm: null,
+        durationMinutes: null,
+        googleMapsUrl: googleMapsDirectionsUrl(selectedBins),
+      });
+      setRouting(false);
+      onNotify('Đã tạo điểm đến. Google Maps sẽ dùng vị trí hiện tại làm điểm xuất phát.');
+      return;
+    }
+
+    const coordinates = selectedBins
+      .map((bin) => [bin.lat, bin.lng])
+      .map(([lat, lng]) => `${lng},${lat}`)
+      .join(';');
+    const endpoint = `https://router.project-osrm.org/trip/v1/driving/${coordinates}?roundtrip=false&source=first&destination=last&overview=full&geometries=geojson&steps=false`;
+
+    try {
+      const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error(`Dịch vụ lập tuyến trả về mã ${response.status}.`);
+
+      const data = await response.json();
+      const trip = data.trips?.[0];
+      if (data.code !== 'Ok' || !trip?.geometry?.coordinates?.length) {
+        throw new Error(data.message || 'Không tìm thấy đường đi phù hợp.');
+      }
+
+      const waypointIndexes = Array.isArray(data.waypoints)
+        ? data.waypoints.map((waypoint) => waypoint.waypoint_index)
+        : [];
+      const orderedBins = waypointIndexes
+        .map((index) => selectedBins[index])
+        .filter(Boolean);
+
+      if (orderedBins.length !== selectedBins.length) {
+        throw new Error('Dịch vụ lập tuyến trả về thứ tự điểm không hợp lệ.');
+      }
+
+      const googleMapsUrl = googleMapsDirectionsUrl(orderedBins);
+
+      setRouteResult({
+        stops: orderedBins.map((bin, index) => ({
+          bin,
+          distanceMeters: index === 0 ? null : trip.legs?.[index - 1]?.distance ?? null,
+        })),
+        points: trip.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+        distanceKm: trip.distance / 1000,
+        durationMinutes: Math.ceil(trip.duration / 60),
+        googleMapsUrl,
+      });
+      onNotify('Đã tính tuyến qua các điểm đã chọn.');
+    } catch (error) {
+      console.error('Không tạo được lộ trình thu gom:', error);
+      setRouteError(error instanceof Error ? error.message : 'Lỗi không xác định khi tạo lộ trình.');
+    } finally {
+      setRouting(false);
+    }
+  };
+
+  return (
+    <>
+      <PageIntro
+        eyebrow="ĐIỀU PHỐI THU GOM"
+        title="Lộ trình thông minh"
+        description="Chọn các thùng cần thu gom. Google Maps sẽ dùng vị trí hiện tại làm điểm xuất phát."
+        action={<Button onClick={createRoute} variant="primary" disabled={!selectedBins.length || routing}><Icon name={routing ? 'progress_activity' : 'alt_route'} />{routing ? 'Đang tạo lộ trình…' : 'Tạo lộ trình'}</Button>}
+      />
+      <div className="route-layout">
+        <section className="card route-map-card"><div className="section-heading"><div><h2>Khu vực hoạt động</h2><p>Tuyến đường qua các điểm đã chọn</p></div><span className="mini-select"><Icon name="near_me" />Đà Nẵng</span></div><MapPanel bins={bins.filter((bin) => bin.status !== 'Offline')} routePoints={routeResult?.points} /></section>
+        <section className="card route-list-card"><div className="section-heading"><div><h2>Chọn điểm thu gom</h2><p>{selected.length} điểm đã chọn</p></div><button className="text-button" onClick={() => { clearRoute(); setSelected(candidates.map((bin) => bin.id)); }}>Chọn tất cả</button></div>
+          <div className="route-candidates">{candidates.map((bin) => <label className="route-candidate" key={bin.id}><input type="checkbox" checked={selected.includes(bin.id)} onChange={() => toggle(bin.id)} /><span className="route-candidate-copy"><b>{bin.name}</b><small>{bin.address.split(',').slice(-2).join(',')}</small></span><b className={bin.fill >= 80 ? 'text-red' : 'text-amber'}>{bin.fill}%</b></label>)}</div>
+          <div className="route-total"><span><small>{routeResult ? 'Quãng đường thực tế giữa các điểm' : 'Quãng đường'}</small><b>{routeResult?.distanceKm != null ? `${routeResult.distanceKm.toFixed(1)} km` : '—'}</b></span><span><small>Thời gian dự kiến</small><b>{routeResult?.durationMinutes != null ? `${routeResult.durationMinutes} phút` : routeResult ? 'Google Maps' : '—'}</b></span></div>
+          {routeError && <p className="route-error" role="alert"><Icon name="error" />{routeError} Hãy kiểm tra kết nối Internet rồi thử lại.</p>}
+          {routeResult
+            ? <a className="button button-primary full-width route-google-link" href={routeResult.googleMapsUrl} target="_blank" rel="noopener noreferrer"><Icon name="directions" />Mở chỉ đường Google Maps</a>
+            : <p className="route-service-note"><Icon name="info" />Chọn một điểm để đi thẳng; với nhiều điểm, OSRM tính tuyến trước khi mở Google Maps.</p>}
+        </section>
+      </div>
+      {stops.length > 0 && <section className="card route-stop-card"><div className="section-heading"><div><h2>{routeResult ? (selectedBins.length === 1 ? 'Điểm đến' : 'Thứ tự thu gom') : 'Các điểm đã chọn'}</h2><p>Xác nhận sau khi hoàn tất thu gom tại từng điểm.</p></div></div><div className="route-stops">{stops.map(({ bin, distanceMeters }, index) => <div className="route-stop" key={bin.id}><span className="stop-number">{index + 1}</span><b>{bin.name}</b><span className="muted">{distanceMeters === null ? (routeResult ? (selectedBins.length === 1 ? 'Điểm đến' : `${bin.fill}% đầy`) : `${bin.fill}% đầy`) : `${Math.round(distanceMeters)} m`}</span><Button className="small-button" onClick={() => onCollect(bin)}>Xác nhận đã thu</Button></div>)}</div></section>}
+    </>
+  );
+}
+
+function ImageAnalysisPage() {
+  const [cameraOn, setCameraOn] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [imageFile, setImageFile] = useState(null);
+  const [imageSource, setImageSource] = useState('upload');
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [result, setResult] = useState(null);
+  const [lidCommandNotice, setLidCommandNotice] = useState(null);
+  const [analysisError, setAnalysisError] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [apiStatus, setApiStatus] = useState('checking');
+  const [modelInfo, setModelInfo] = useState(null);
+  const [analysisMode, setAnalysisMode] = useState('model');
+  const [calibration, setCalibration] = useState({
+    weightPcb: 0.45,
+    weightDetail: 0.45,
+    weightGold: 0.10,
+    thresholdMaybe: 40,
+    thresholdBoard: 60,
+  });
+  const videoRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!previewUrl) return undefined;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
+  useEffect(() => () => {
+    const stream = videoRef.current?.srcObject;
+    stream?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const checkApi = async () => {
+    setApiStatus('checking');
+    let responseReceived = false;
+    try {
+      const response = await fetch('/api/health');
+      responseReceived = true;
+      const health = await readApiResponse(response);
+      setModelInfo(health);
+      setAnalysisError('');
+      setApiStatus('online');
+    } catch (error) {
+      setApiStatus(responseReceived ? 'error' : 'offline');
+      setAnalysisError(error instanceof Error ? error.message : 'Không kết nối được API.');
+    }
+  };
+
+  useEffect(() => {
+    checkApi();
+  }, []);
+
+  useEffect(() => {
+    if (!cameraOn || apiStatus !== 'online') return undefined;
+    if (analysisMode === 'model' && !modelInfo?.modelLoaded) {
+      setAnalysisError('Chưa có model đã huấn luyện để phân tích trực tiếp.');
+      return undefined;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      setAnalysisError('Trình duyệt không tạo được khung hình để phân tích.');
+      return undefined;
+    }
+
+    let active = true;
+    let timeoutId;
+    let requestController;
+    const analyzeNextFrame = async () => {
+      if (!active) return;
+      const video = videoRef.current;
+      if (!video?.videoWidth || video.readyState < 2) {
+        timeoutId = window.setTimeout(analyzeNextFrame, 100);
+        return;
+      }
+
+      let nextDelay = 125;
+      try {
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const image = await new Promise((resolve, reject) => {
+          canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Không tạo được ảnh camera.')), 'image/jpeg', 0.75);
+        });
+        if (!active) return;
+
+        const formData = new FormData();
+        formData.append('image', image, 'live-camera.jpg');
+        formData.append('source', 'camera');
+        formData.append('mode', analysisMode);
+        Object.entries(calibration).forEach(([key, value]) => formData.append(key, String(value)));
+        requestController = new AbortController();
+        const response = await fetch('/api/analyze', {
+          method: 'POST',
+          body: formData,
+          signal: requestController.signal,
+        });
+        const payload = await readApiResponse(response);
+        if (active) {
+          setResult(payload);
+          if (payload.lidOpenCommandSent) {
+            setLidCommandNotice({ error: false, message: 'Đã gửi lệnh mở nắp đến ESP32.' });
+          } else if (payload.lidOpenCommandError) {
+            setLidCommandNotice({ error: true, message: payload.lidOpenCommandError });
+          } else if (payload.labelCode !== 'MACH DIEN TU') {
+            setLidCommandNotice(null);
+          }
+          setAnalysisError('');
+          setModelInfo((current) => ({
+            ...current,
+            modelLoaded: payload.modelLoaded,
+            modelAccuracy: payload.modelAccuracy,
+          }));
+        }
+      } catch (error) {
+        nextDelay = 500;
+        if (active && error.name !== 'AbortError') {
+          setAnalysisError(error instanceof Error ? error.message : 'Không phân tích được khung hình camera.');
+        }
+      } finally {
+        requestController = null;
+      }
+
+      if (active) timeoutId = window.setTimeout(analyzeNextFrame, nextDelay);
+    };
+
+    setAnalysisError('');
+    analyzeNextFrame();
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+      requestController?.abort();
+    };
+  }, [analysisMode, apiStatus, calibration, cameraOn, modelInfo?.modelLoaded]);
+
+  const stopCamera = () => {
+    const video = videoRef.current;
+    video?.srcObject?.getTracks().forEach((track) => track.stop());
+    if (video) video.srcObject = null;
+    setCameraOn(false);
+  };
+
+  const startCamera = async () => {
+    setCameraError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Trình duyệt không hỗ trợ camera. Hãy dùng bản mới của Chrome hoặc Edge.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+        setImageFile(null);
+        setPreviewUrl('');
+        setResult(null);
+        setCameraOn(true);
+      } else {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+    } catch (error) {
+      setCameraError(`Không mở được camera: ${error instanceof Error ? error.message : 'Lỗi không xác định'}`);
+    }
+  };
+
+  const useImage = (file, source = 'upload') => {
+    setAnalysisError('');
+    setResult(null);
+    setImageFile(null);
+    setPreviewUrl('');
+    setImageSource(source);
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setAnalysisError('Tệp đã chọn không phải định dạng ảnh.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setAnalysisError('Ảnh vượt quá giới hạn 10 MB.');
+      return;
+    }
+    stopCamera();
+    setCameraError('');
+    setImageFile(file);
+    setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const captureImage = async () => {
+    const video = videoRef.current;
+    if (!video?.videoWidth || !video.videoHeight) {
+      setCameraError('Camera chưa sẵn sàng. Hãy đợi hình ảnh xuất hiện rồi chụp lại.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      setCameraError('Trình duyệt không tạo được khung hình để chụp.');
+      return;
+    }
+    context.drawImage(video, 0, 0);
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((image) => image ? resolve(image) : reject(new Error('Không tạo được ảnh chụp.')), 'image/jpeg', 0.9);
+      });
+      useImage(new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' }), 'camera');
+      stopCamera();
+    } catch (error) {
+      setCameraError(error instanceof Error ? error.message : 'Không chụp được ảnh từ camera.');
+    }
+  };
+
+  const analyze = async () => {
+    if (!imageFile) {
+      setAnalysisError('Hãy tải ảnh lên hoặc chụp ảnh bằng camera trước.');
+      return;
+    }
+    setAnalyzing(true);
+    setAnalysisError('');
+    setResult(null);
+    setLidCommandNotice(null);
+    try {
+      const formData = new FormData();
+      formData.append('image', imageFile);
+      formData.append('source', imageSource);
+      formData.append('mode', analysisMode);
+      Object.entries(calibration).forEach(([key, value]) => formData.append(key, String(value)));
+      const response = await fetch('/api/analyze', { method: 'POST', body: formData });
+      const payload = await readApiResponse(response);
+      setModelInfo((current) => ({
+        ...current,
+        modelLoaded: payload.modelLoaded,
+        modelAccuracy: payload.modelAccuracy,
+      }));
+      setResult(payload);
+      if (payload.lidOpenCommandSent) {
+        setLidCommandNotice({ error: false, message: 'Đã gửi lệnh mở nắp đến ESP32.' });
+      } else if (payload.lidOpenCommandError) {
+        setLidCommandNotice({ error: true, message: payload.lidOpenCommandError });
+      }
+    } catch (error) {
+      setAnalysisError(error instanceof Error ? error.message : 'Không phân tích được ảnh.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const verdictClass = result?.labelCode === 'MACH DIEN TU'
+    ? 'analysis-verdict-board'
+    : result?.labelCode === 'CO THE LA MACH'
+      ? 'analysis-verdict-maybe'
+      : 'analysis-verdict-other';
+
+  return (
+    <>
+      <PageIntro
+        eyebrow="THỊ GIÁC MÁY TÍNH"
+        title="Phân tích hình ảnh"
+        description="Mặc định dùng model.json đã huấn luyện từ trang HTML cũ."
+        action={<span className={`analysis-api-status analysis-api-${apiStatus}`}><i />{apiStatus === 'online' ? 'API đang hoạt động' : apiStatus === 'checking' ? 'Đang kiểm tra API' : apiStatus === 'error' ? 'API đang lỗi' : 'API chưa kết nối'}</span>}
+      />
+      <div className="analysis-layout">
+        <section className="card analysis-input-card">
+          <div className="section-heading">
+            <div><h2>Ảnh cần phân tích</h2><p>Khung giữa ảnh được dùng làm vùng phân tích.</p></div>
+            <span className="mini-select"><Icon name="center_focus_strong" />Vùng giữa 62%</span>
+          </div>
+          <div className="analysis-preview">
+            <video ref={videoRef} className={cameraOn ? '' : 'analysis-video-hidden'} autoPlay playsInline muted aria-label="Xem trước camera" />
+            {!cameraOn && (previewUrl
+              ? <img src={previewUrl} alt="Ảnh đã chọn để phân tích" />
+              : <div className="analysis-empty"><Icon name="add_a_photo" /><b>Chưa có ảnh</b><span>Bật camera hoặc chọn ảnh từ thiết bị</span></div>)}
+            <div className="analysis-focus-frame" aria-hidden="true" />
+          </div>
+          <div className="analysis-actions">
+            {!cameraOn
+              ? <Button variant="primary" onClick={startCamera}><Icon name="videocam" />Bật camera</Button>
+              : <><Button onClick={captureImage}><Icon name="photo_camera" />Chụp ảnh</Button><Button onClick={stopCamera}><Icon name="videocam_off" />Dừng camera</Button></>}
+            <Button onClick={() => fileInputRef.current?.click()}><Icon name="upload_file" />Tải ảnh lên</Button>
+            <input ref={fileInputRef} className="sr-only" type="file" accept="image/*" onChange={(event) => useImage(event.target.files?.[0])} />
+            {cameraOn
+              ? <Button variant="primary" disabled><Icon name="sensors" />Phân tích trực tiếp</Button>
+              : <Button variant="primary" onClick={analyze} disabled={!imageFile || analyzing || apiStatus !== 'online' || (analysisMode === 'model' && !modelInfo?.modelLoaded)}>
+                <Icon name={analyzing ? 'progress_activity' : 'image_search'} />{analyzing ? 'Đang phân tích…' : 'Phân tích ảnh'}
+              </Button>}
+          </div>
+          {cameraOn && apiStatus === 'online' && (analysisMode !== 'model' || modelInfo?.modelLoaded) && <p className="analysis-live-note" role="status"><Icon name="sensors" />Đang phân tích liên tục; kết quả được cập nhật trực tiếp.</p>}
+          {(cameraError || analysisError) && <p className="analysis-error" role="alert"><Icon name="error" />{cameraError || analysisError}</p>}
+          {(apiStatus === 'offline' || apiStatus === 'error') && <div className="analysis-api-help"><span>{apiStatus === 'offline' ? <>Không kết nối được Flask API. Khởi động <code>pc-camera\\run-api.bat</code>, rồi thử lại.</> : 'Đã kết nối được API nhưng máy chủ trả lỗi. Kiểm tra cửa sổ Flask để xem chi tiết lỗi.'}</span><button className="text-button" onClick={checkApi}>Thử lại</button></div>}
+          {imageFile && <p className="analysis-file-note"><Icon name="image" />{imageFile.name} · {(imageFile.size / 1024).toFixed(0)} KB</p>}
+        </section>
+
+        <section className="card analysis-result-card">
+          <div className="section-heading"><div><h2>Kết quả phân loại</h2><p>Chọn thuật toán HTML cũ hoặc model đã huấn luyện.</p></div></div>
+          <div className="analysis-mode-switch" role="group" aria-label="Chế độ phân loại">
+            <button type="button" className={analysisMode === 'legacy' ? 'analysis-mode-active' : ''} aria-pressed={analysisMode === 'legacy'} onClick={() => { setAnalysisMode('legacy'); setResult(null); }}>Giống HTML cũ</button>
+            <button type="button" className={analysisMode === 'model' ? 'analysis-mode-active' : ''} aria-pressed={analysisMode === 'model'} disabled={!modelInfo?.modelLoaded} onClick={() => { setAnalysisMode('model'); setResult(null); }}>Model đã huấn luyện</button>
+          </div>
+          {result ? (
+            <>
+              <div className={`analysis-verdict ${verdictClass}`}><Icon name={result.labelCode === 'MACH DIEN TU' ? 'memory' : 'image'} /><span>{result.label}</span></div>
+              {lidCommandNotice && <p className={lidCommandNotice.error ? 'analysis-error' : 'analysis-mode-note'} role={lidCommandNotice.error ? 'alert' : 'status'}><Icon name={lidCommandNotice.error ? 'error' : 'lock_open'} />{lidCommandNotice.message}</p>}
+              <div className="analysis-score-line"><span>Điểm phân loại</span><b>{result.score.toFixed(1)}%</b></div>
+              <div className="analysis-score-track"><i className={verdictClass} style={{ width: `${Math.min(100, Math.max(0, result.score))}%` }} /></div>
+              {result.warning && <p className="analysis-warning"><Icon name="lightbulb" />{result.warning} — nên chụp ảnh rõ và đủ sáng.</p>}
+              <div className="analysis-metrics">
+                <div><span>Màu nền PCB</span><b>{result.metrics.pcbPercent.toFixed(1)}%</b></div>
+                <div><span>Mảng đồng / chân vàng</span><b>{result.metrics.goldPercent.toFixed(1)}%</b></div>
+                <div><span>Mật độ chi tiết</span><b>{result.metrics.detailPercent.toFixed(1)}%</b></div>
+                <div><span>Độ sáng</span><b>{result.metrics.brightnessPercent.toFixed(0)}%</b></div>
+                <div><span>Độ nét</span><b>{result.metrics.sharpness.toFixed(1)}</b></div>
+                <div><span>Kích thước ảnh</span><b>{result.image.width} × {result.image.height}</b></div>
+              </div>
+              <p className="analysis-mode-note"><Icon name="psychology" />{result.mode === 'model'
+                ? `Đang dùng model đã huấn luyện · HTML cũ: ${result.legacyScore.toFixed(1)}%`
+                : `Đang dùng thuật toán HTML cũ${result.modelScore == null ? '' : ` · model đã học: ${result.modelScore.toFixed(1)}%`}`}</p>
+            </>
+          ) : (
+            <div className="analysis-result-empty"><Icon name="analytics" /><b>Kết quả sẽ hiển thị tại đây</b><span>Chụp hoặc tải ảnh lên rồi chọn “Phân tích ảnh”.</span></div>
+          )}
+          <div className="analysis-model-card">
+            <span className={`analysis-model-dot ${modelInfo?.modelLoaded ? 'is-ready' : ''}`} />
+            <div><b>{modelInfo?.modelLoaded ? 'Model đã sẵn sàng' : 'Chưa nạp model'}</b><small>{modelInfo?.modelLoaded ? `Độ chính xác kiểm tra: ${modelInfo.modelAccuracy ?? '—'}%` : 'API sẽ dùng heuristic nếu không có model.'}</small></div>
+          </div>
+        </section>
+      </div>
+      <section className="card analysis-controls-card">
+        <div className="section-heading"><div><h2>Hiệu chỉnh như HTML cũ</h2><p>Thay đổi trọng số hoặc ngưỡng rồi phân tích lại ảnh.</p></div></div>
+        <div className="analysis-sliders">
+          {[
+            ['weightPcb', 'Trọng số màu PCB', 0, 1, 0.05],
+            ['weightDetail', 'Trọng số chi tiết', 0, 1, 0.05],
+            ['weightGold', 'Trọng số đồng / vàng', 0, 1, 0.05],
+            ['thresholdMaybe', 'Ngưỡng “có thể là mạch”', 10, 80, 1],
+            ['thresholdBoard', 'Ngưỡng “mạch điện tử”', 30, 95, 1],
+          ].map(([key, label, min, max, step]) => (
+            <label className="analysis-slider" key={key}>
+              <span>{label}<b>{calibration[key]}{key.startsWith('threshold') ? '%' : ''}</b></span>
+              <input type="range" min={min} max={max} step={step} value={calibration[key]} onChange={(event) => {
+                const value = Number(event.target.value);
+                setCalibration((current) => ({ ...current, [key]: value }));
+                setResult(null);
+              }} />
+            </label>
+          ))}
+        </div>
+      </section>
+    </>
+  );
+}
+
+function StatsPage() {
+  return <><PageIntro eyebrow="DỮ LIỆU & PHÂN TÍCH" title="Thống kê hoạt động" description="Tổng hợp đóng góp của cộng đồng và hiệu quả thu gom." action={<Button><Icon name="download" />Xuất báo cáo</Button>} /><div className="metrics-grid"><Metric label="Lượt bỏ rác" value="1.284" note="trong 30 ngày qua" icon="south" /><Metric label="Khối lượng thu gom" value="2,48 tấn" note="tăng 12,4% so với tháng trước" icon="scale" tone="blue" /><Metric label="Tỷ lệ thiết bị online" value="94,2%" note="mục tiêu tháng: 95%" icon="sensors" tone="purple" /><Metric label="Điểm thưởng đã cấp" value="12.840" note="cho các đóng góp xanh" icon="redeem" tone="amber" /></div><div className="lower-grid"><section className="card"><div className="section-heading"><div><h2>Lượt gửi theo thời gian</h2><p>Dữ liệu 7 ngày gần nhất</p></div><span className="mini-select">7 ngày <Icon name="expand_more" /></span></div><Chart type="bars" /></section><section className="card"><div className="section-heading"><div><h2>Phân loại sự kiện</h2><p>Tổng quan lượt phát sinh</p></div></div><div className="donut-wrap"><div className="donut-chart"><strong>1,284</strong><small>tổng lượt</small></div><div className="donut-legend"><span><i className="legend-green" />Đã tiếp nhận <b>78%</b></span><span><i className="legend-amber" />Từ chối <b>14%</b></span><span><i className="legend-gray" />Lỗi thiết bị <b>8%</b></span></div></div></section></div></>;
+}
+
+function DevicesPage({ bins, setBins, onNotify, onSelect }) {
+  const [showForm, setShowForm] = useState(false);
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const addDevice = (event) => {
+    event.preventDefault();
+    if (!name.trim() || !address.trim()) return;
+    const index = bins.length + 1;
+    const next = { id: `ebin-${String(index).padStart(2, '0')}`, name: name.trim(), address: address.trim(), lat: 16.06, lng: 108.2, fill: 0, status: 'Bình thường', x: 24 + index * 7, y: 43 + index * 3, image: initialBins[0].image, events: 0 };
+    setBins((current) => [...current, next]);
+    setName('');
+    setAddress('');
+    setShowForm(false);
+    onNotify('Đã thêm thiết bị vào danh sách demo.');
+  };
+  return (
+    <>
+      <PageIntro eyebrow="THIẾT BỊ IOT" title="Quản lý thiết bị" description="Theo dõi tình trạng kết nối, mức đầy và cấu hình các thùng E-Bin." action={<Button variant="primary" onClick={() => setShowForm(!showForm)}><Icon name="add" />Thêm thiết bị</Button>} />
+      {showForm && <form className="card add-device-form" onSubmit={addDevice}><div><label htmlFor="device-name">Tên thiết bị</label><input id="device-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Ví dụ: Công viên A" required /></div><div><label htmlFor="device-address">Địa chỉ</label><input id="device-address" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Quận, thành phố" required /></div><Button variant="primary" type="submit">Lưu thiết bị</Button></form>}
+      <div className="device-summary"><span><i className="legend-green" />Đang hoạt động <b>{bins.filter((bin) => bin.status !== 'Offline').length}</b></span><span><i className="legend-gray" />Offline <b>{bins.filter((bin) => bin.status === 'Offline').length}</b></span><span><i className="legend-red" />Cần thu gom <b>{bins.filter((bin) => bin.fill >= 80).length}</b></span></div>
+      <section className="card table-card"><div className="table-toolbar"><div><h2>Danh sách thiết bị</h2><p>{bins.length} thiết bị được đăng ký</p></div><Button><Icon name="filter_list" />Lọc</Button></div><div className="table-scroll"><table><thead><tr><th>Thiết bị</th><th>Địa điểm</th><th>Mức đầy</th><th>Trạng thái</th><th>Lần cuối hoạt động</th><th /></tr></thead><tbody>{bins.map((bin) => <tr key={bin.id}><td><button className="device-name" onClick={() => onSelect(bin)}><span className="device-symbol"><Icon name="delete" /></span><span><b>{bin.id}</b><small>{bin.name}</small></span></button></td><td>{bin.address}</td><td><div className="table-fill"><span><i style={{ width: `${bin.fill}%` }} className={bin.fill >= 80 ? 'fill-red' : bin.fill >= 60 ? 'fill-amber' : ''} /></span><b>{bin.fill}%</b></div></td><td><Status tone={bin.status === 'Offline' ? 'gray' : bin.fill >= 80 ? 'red' : bin.fill >= 60 ? 'amber' : 'green'}>{bin.status}</Status></td><td>{bin.status === 'Offline' ? '25 phút trước' : 'Vừa xong'}</td><td><button className="icon-button" aria-label={`Mở ${bin.name}`} onClick={() => onSelect(bin)}><Icon name="arrow_outward" /></button></td></tr>)}</tbody></table></div></section>
+    </>
+  );
+}
+
+function UsersPage() {
+  const [query, setQuery] = useState('');
+  const filtered = members.filter((member) => `${member.name} ${member.email}`.toLowerCase().includes(query.toLowerCase()));
+  return <><PageIntro eyebrow="CỘNG ĐỒNG E-BIN" title="Quản lý người dùng" description="Theo dõi thành viên và lịch sử đóng góp xanh." action={<Button><Icon name="download" />Xuất danh sách</Button>} /><div className="metrics-grid"><Metric label="Tổng thành viên" value="2.480" note="tài khoản đã đăng ký" icon="group" /><Metric label="Đã đóng góp" value="1.862" note="trong tháng này" icon="volunteer_activism" tone="blue" /><Metric label="Tổng lượt gửi" value="12.840" note="trên toàn hệ thống" icon="recycling" tone="purple" /></div><section className="card table-card"><div className="table-toolbar"><div><h2>Thành viên gần đây</h2><p>Thông tin hoạt động của người dùng</p></div><div className="search-control"><Icon name="search" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm tên hoặc email" /></div></div><div className="table-scroll"><table><thead><tr><th>Thành viên</th><th>Lượt đóng góp</th><th>Điểm thưởng</th><th>Hoạt động gần nhất</th><th /></tr></thead><tbody>{filtered.map((member) => <tr key={member.email}><td><div className="member-cell"><span className="user-avatar">{member.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span><span><b>{member.name}</b><small>{member.email}</small></span></div></td><td>{member.contributions} lượt</td><td><b className="text-green">{member.points} điểm</b></td><td>{member.lastSeen}</td><td><button className="icon-button" aria-label="Xem người dùng"><Icon name="more_horiz" /></button></td></tr>)}</tbody></table></div></section></>;
+}
+
+function CollectorsPage({ collectors, setCollectors, onNotify }) {
+  const [showForm, setShowForm] = useState(false);
+  const [name, setName] = useState('');
+  const addCollector = (event) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    setCollectors((current) => [...current, { name: name.trim(), area: 'Đà Nẵng', status: 'Đang hoạt động', bins: 0 }]);
+    setName('');
+    setShowForm(false);
+    onNotify('Đã thêm đơn vị thu gom demo.');
+  };
+  return <><PageIntro eyebrow="ĐỐI TÁC VẬN HÀNH" title="Đơn vị thu gom" description="Quản lý đối tác và khu vực phụ trách thu gom." action={<Button variant="primary" onClick={() => setShowForm(!showForm)}><Icon name="add" />Thêm đơn vị</Button>} />{showForm && <form className="card add-device-form" onSubmit={addCollector}><div><label htmlFor="collector-name">Tên đơn vị</label><input id="collector-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Nhập tên đơn vị thu gom" required /></div><Button variant="primary" type="submit">Lưu đơn vị</Button></form>}<section className="card table-card"><div className="table-toolbar"><div><h2>Đối tác thu gom</h2><p>{collectors.length} đơn vị trong hệ thống</p></div></div><div className="table-scroll"><table><thead><tr><th>Đơn vị</th><th>Khu vực hoạt động</th><th>Thiết bị phụ trách</th><th>Trạng thái</th><th /></tr></thead><tbody>{collectors.map((collector) => <tr key={collector.name}><td><div className="member-cell"><span className="collector-symbol"><Icon name="local_shipping" /></span><b>{collector.name}</b></div></td><td>{collector.area}</td><td>{collector.bins} thùng</td><td><Status tone={collector.status === 'Đang hoạt động' ? 'green' : 'gray'}>{collector.status}</Status></td><td><button className="icon-button" aria-label="Tùy chọn"><Icon name="more_horiz" /></button></td></tr>)}</tbody></table></div></section></>;
+}
+
+function FindPage({ bins, search, setSearch, statusFilter, setStatusFilter, onSelect }) {
+  return (
+    <>
+      <PageIntro eyebrow="GỬI ĐỒ CŨ · GÓP ĐIỀU XANH" title="Tìm điểm thu gom gần bạn." description="Tìm nơi tiếp nhận đồ điện tử cũ và xem thông tin trước khi ghé thăm." action={<Button><Icon name="my_location" />Vị trí của tôi</Button>} />
+      <div className="finder-toolbar card"><label className="search-control finder-search"><Icon name="search" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm theo tên địa điểm hoặc địa chỉ..." /></label><label className="finder-status"><span>Trạng thái</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option>Tất cả</option><option>Đang tiếp nhận</option><option>Đầy</option><option>Offline</option></select></label><span className="finder-count"><Icon name="location_on" />{bins.length} điểm gần bạn</span></div>
+      <div className="collection-grid">{bins.map((bin) => <article className="card collection-card" key={bin.id}><div className="collection-image"><img src={bin.image} alt={bin.name} /><span className="image-label"><Icon name="recycling" />Điểm thu gom E-Bin</span></div><div className="collection-content"><div className="collection-meta"><Status tone={bin.status === 'Offline' ? 'gray' : bin.status === 'Đầy' ? 'amber' : 'green'}>{bin.status === 'Bình thường' || bin.status === 'Gần đầy' ? 'Đang tiếp nhận' : bin.status}</Status><span><Icon name="near_me" />{(1.2 + bin.events * 0.13).toFixed(1)} km</span></div><h2>{bin.name}</h2><p><Icon name="location_on" />{bin.address}</p><div className="collection-actions"><Button onClick={() => onSelect(bin)}>Chi tiết</Button><a className="button button-primary" href={`https://www.google.com/maps/dir/?api=1&destination=${bin.lat},${bin.lng}`} target="_blank" rel="noreferrer"><Icon name="directions" />Chỉ đường</a></div></div></article>)}</div>
+      {bins.length === 0 && <div className="card empty-state"><Icon name="search_off" /><b>Không tìm thấy điểm thu gom</b><span>Thử thay đổi từ khóa hoặc trạng thái lọc.</span></div>}
+    </>
+  );
+}
+
+function BinQuickView({ bin, role, onClose, onOpen }) {
+  return <div className="quick-view-backdrop" onClick={onClose}><aside className="quick-view" onClick={(event) => event.stopPropagation()}><button className="icon-button quick-close" aria-label="Đóng" onClick={onClose}><Icon name="close" /></button><div className="quick-device-icon"><Icon name="delete" /></div><span className="eyebrow">{bin.id}</span><h2>{bin.name}</h2><p className="muted"><Icon name="location_on" />{bin.address}</p><div className="quick-fill"><div className="quick-fill-head"><b>Mức đầy hiện tại</b><strong className={bin.fill >= 80 ? 'text-red' : bin.fill >= 60 ? 'text-amber' : 'text-green'}>{bin.fill}%</strong></div><span><i style={{ width: `${bin.fill}%` }} className={bin.fill >= 80 ? 'fill-red' : bin.fill >= 60 ? 'fill-amber' : ''} /></span></div><div className="quick-facts"><span>Trạng thái</span><Status tone={bin.status === 'Offline' ? 'gray' : bin.fill >= 80 ? 'red' : bin.fill >= 60 ? 'amber' : 'green'}>{bin.status}</Status><span>Tọa độ GPS</span><b>{bin.lat.toFixed(4)}, {bin.lng.toFixed(4)}</b><span>Tổng lượt gửi</span><b>{bin.events} lượt</b></div><Button variant="primary" className="full-width" onClick={onOpen}>{role === 'user' ? 'Xem điểm thu gom' : 'Xem chi tiết thiết bị'} <Icon name="arrow_forward" /></Button></aside></div>;
+}
+
+const detailWasteHistory = [
+  ['23:09:03 10/12/2026', 'Bỏ rác điện tử'],
+  ['06:43:46 10/12/2026', 'Bỏ rác điện tử'],
+  ['01:37:40 10/12/2026', 'Từ chối (không phải rác điện tử)'],
+  ['00:44:54 10/12/2026', 'Bỏ rác điện tử'],
+  ['00:36:17 10/12/2026', 'Bỏ rác điện tử'],
+  ['18:15:12 9/12/2026', 'Bỏ rác điện tử'],
+  ['14:40:01 9/12/2026', 'Bỏ rác điện tử'],
+  ['12:34:08 9/12/2026', 'Bỏ rác điện tử'],
+];
+
+const detailCollectionHistory = [
+  ['10:34:57 23/11/2026', '19.6 kg', 'Đơn vị Môi trường ĐN'],
+  ['10:34:57 9/11/2026', '12.4 kg', 'Đơn vị Môi trường ĐN'],
+];
+
+function BinFillChart({ range, readings }) {
+  const isWeek = range === '7 ngày';
+  const cutoff = Date.now() - (isWeek ? 7 : 1) * 24 * 60 * 60 * 1000;
+  const visibleReadings = readings.filter((reading) => new Date(reading.timestamp).getTime() >= cutoff);
+  if (!visibleReadings.length) {
+    return <p className="bin-no-history">Chưa có dữ liệu trong khoảng thời gian này.</p>;
+  }
+  const sourceValues = visibleReadings.map((reading) => reading.fillPercent);
+  const labels = visibleReadings.map((reading) => new Intl.DateTimeFormat('vi-VN', isWeek
+    ? { day: '2-digit', month: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit' }).format(new Date(reading.timestamp)));
+  const tickIndexes = sourceValues.map((_, index) => index)
+    .filter((index) => index % Math.max(1, Math.ceil(sourceValues.length / 8)) === 0);
+  const left = 34;
+  const right = 704;
+  const top = 14;
+  const bottom = 164;
+  const points = sourceValues.map((value, index) => {
+    const x = left + (index / Math.max(1, sourceValues.length - 1)) * (right - left);
+    const y = bottom - (value / 100) * (bottom - top);
+    return { x, y };
+  });
+  const linePoints = points.map(({ x, y }) => `${x},${y}`).join(' ');
+
+  return (
+    <div className="bin-chart-wrap">
+      <div className="bin-chart-y-labels" aria-hidden="true">
+        {[100, 80, 60, 40, 20, 0].map((value) => <span key={value}>{value}</span>)}
+      </div>
+      <svg className="bin-fill-chart" viewBox="0 0 720 190" role="img" aria-label={`Biểu đồ mức đầy trong ${range}`}>
+        <defs>
+          <linearGradient id="bin-fill-gradient" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#239b75" stopOpacity=".2" />
+            <stop offset="100%" stopColor="#239b75" stopOpacity=".04" />
+          </linearGradient>
+        </defs>
+        {[0, 20, 40, 60, 80, 100].map((value) => {
+          const y = bottom - (value / 100) * (bottom - top);
+          return <line key={value} x1={left} x2={right} y1={y} y2={y} className="bin-chart-grid" />;
+        })}
+        <polygon points={`${left},${bottom} ${linePoints} ${right},${bottom}`} fill="url(#bin-fill-gradient)" />
+        <polyline points={linePoints} className="bin-chart-line" />
+        {points.map(({ x, y }, index) => <circle key={index} cx={x} cy={y} r="2.5" className="bin-chart-dot" />)}
+        {tickIndexes.map((index, tick) => (
+          <text key={`${index}-${labels[tick]}`} x={points[index].x} y="184" textAnchor="middle" className="bin-chart-label">
+            {labels[tick]}
+          </text>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+function BinPage({ bin, onBack, onCollect, onTelemetry }) {
+  const [range, setRange] = useState('24 giờ');
+  const [buzzerOn, setBuzzerOn] = useState(false);
+  const [telemetry, setTelemetry] = useState(null);
+  const [telemetryError, setTelemetryError] = useState('');
+  const fillPercent = telemetry?.fillPercent;
+  const fillTone = fillPercent >= 85 ? 'red' : fillPercent >= 60 ? 'amber' : 'green';
+  const fillHeight = ((fillPercent || 0) / 100) * 74;
+
+  useEffect(() => {
+    let active = true;
+    let timer;
+    const pollTelemetry = async () => {
+      try {
+        const response = await fetch('/api/telemetry');
+        if (response.status === 503) {
+          if (active) {
+            setTelemetry(null);
+            const result = await response.json();
+            setTelemetryError(result.error || 'Chưa nhận dữ liệu từ ESP32.');
+          }
+        } else if (response.status === 404) {
+          throw new Error('API đang chạy bản cũ hoặc chưa có endpoint /api/telemetry. Hãy khởi động lại API.');
+        } else {
+          if (!response.ok) throw new Error(`Lỗi API (${response.status}).`);
+          const latest = await response.json();
+          if (active) {
+            setTelemetry(latest);
+            setTelemetryError(latest.online ? '' : 'Thiết bị đã mất kết nối.');
+            onTelemetry(latest);
+          }
+        }
+      } catch (error) {
+        if (active) setTelemetryError(error.message || 'Không thể kết nối API thiết bị.');
+      } finally {
+        if (active) timer = window.setTimeout(pollTelemetry, 2000);
+      }
+    };
+    pollTelemetry();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [bin.id, onTelemetry]);
+
+  return (
+    <>
+      <button className="back-button" onClick={onBack}><Icon name="arrow_back" />Quay lại</button>
+      <div className="bin-detail-heading">
+        <div className="bin-detail-title">
+          <h1>{bin.name}</h1>
+          <span className="bin-id-tag">{bin.id}</span>
+          <span className={`bin-recent-tag ${!telemetry?.online ? 'is-offline' : ''}`}>
+            <i />{telemetry?.online ? 'Đang kết nối' : 'Ngoại tuyến'}
+          </span>
+        </div>
+        <p><Icon name="location_on" />{bin.address}</p>
+      </div>
+
+      <div className="bin-detail-grid">
+        <section className="card bin-history-card">
+          <div className="section-heading">
+            <div><h2>Mức đầy</h2><p>Lịch sử mức đầy của thiết bị</p></div>
+            <div className="segmented-control bin-range-control" role="group" aria-label="Khoảng thời gian biểu đồ">
+              {['24 giờ', '7 ngày'].map((option) => (
+                <button key={option} className={range === option ? 'selected' : ''} aria-pressed={range === option} onClick={() => setRange(option)}>
+                  {option}
+                </button>
+              ))}
+            </div>
+          </div>
+          {telemetry?.history?.length
+            ? <BinFillChart range={range} readings={telemetry.history} />
+            : <p className="bin-no-history">Chưa có lịch sử mức đầy từ ESP32.</p>}
+        </section>
+
+        <section className="card bin-control-card">
+          <div className="bin-live-summary">
+            <svg className="bin-level-illustration" viewBox="0 0 80 112" role="img" aria-label={`Mức đầy ${fillPercent ?? 'chưa có dữ liệu'}%`}>
+              <defs>
+                <clipPath id={`bin-fill-${bin.id}`}>
+                  <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" />
+                </clipPath>
+              </defs>
+              <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" fill="#fff" stroke="#25a17b" strokeWidth="2" />
+              <rect x="14" y={95 - fillHeight} width="52" height={fillHeight + 2} fill={fillTone === 'red' ? '#e98771' : fillTone === 'amber' ? '#f2c95e' : '#6bb58b'} clipPath={`url(#bin-fill-${bin.id})`} />
+              <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" fill="none" stroke="#25a17b" strokeWidth="2" />
+              <rect x="8" y="12" width="64" height="8" rx="4" fill="#fff" stroke="#25a17b" strokeWidth="2" />
+            </svg>
+            <div className="bin-live-copy">
+              <strong className={`bin-live-percent text-${fillTone}`}>{fillPercent === null || fillPercent === undefined ? '—' : `${Math.round(fillPercent)}%`}</strong>
+              <span>RSSI {telemetry ? `${telemetry.rssi} dBm` : '—'} · nắp: {telemetry ? (telemetry.lidOpen ? 'mở' : 'đóng') : 'chưa có dữ liệu'}</span>
+              <span>Online lần cuối: {telemetry?.lastSeen ? new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(telemetry.lastSeen)) : 'chưa kết nối'}</span>
+              <span>Tổng lượt bỏ rác (thiết bị báo): {bin.events}</span>
+            </div>
+          </div>
+          {telemetryError && <p className="bin-telemetry-error" role="status">{telemetryError}</p>}
+          <div className="bin-buzzer-row">
+            <span>Còi báo động</span>
+            <button
+              type="button"
+              className={`bin-switch ${buzzerOn ? 'is-on' : ''}`}
+              role="switch"
+              aria-checked={buzzerOn}
+              aria-label="Bật hoặc tắt còi báo động"
+              onClick={() => {
+                setBuzzerOn((current) => !current);
+              }}
+            ><i /></button>
+          </div>
+          <Button className="bin-collect-button" onClick={() => { setBuzzerOn(false); onCollect(bin); }}>
+            Đánh dấu đã thu gom
+          </Button>
+        </section>
+      </div>
+
+      <div className="bin-detail-history-grid">
+        <section className="card bin-detail-table-card">
+          <h2>Lịch sử bỏ rác</h2>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Thời gian</th><th>Sự kiện</th></tr></thead>
+              <tbody>
+                {detailWasteHistory.map(([time, event]) => <tr key={`${time}-${event}`}><td>{time}</td><td>{event}</td></tr>)}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section className="card bin-detail-table-card">
+          <h2>Lần thu gom gần nhất</h2>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Thời gian</th><th>Khối lượng</th><th>Người thu</th></tr></thead>
+              <tbody>
+                {detailCollectionHistory.map(([time, weight, collector]) => (
+                  <tr key={time}><td>{time}</td><td>{weight}</td><td>{collector}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </>
+  );
+}
+
+function PlacePage({ bin, onBack, onNotify }) {
+  return <><button className="back-button" onClick={onBack}><Icon name="arrow_back" />Quay lại danh sách</button><div className="place-detail"><img src={bin.image} alt={bin.name} /><div className="place-info"><span className="eyebrow">ĐIỂM THU GOM E-BIN</span><h1>{bin.name}</h1><Status tone={bin.status === 'Offline' ? 'gray' : bin.status === 'Đầy' ? 'amber' : 'green'}>{bin.status === 'Bình thường' || bin.status === 'Gần đầy' ? 'Đang tiếp nhận' : bin.status}</Status><p><Icon name="location_on" />{bin.address}</p><p><Icon name="near_me" />Đà Nẵng · {(1.2 + bin.events * 0.13).toFixed(1)} km từ vị trí của bạn</p><div className="place-buttons"><Button variant="primary" disabled={bin.status === 'Offline' || bin.status === 'Đầy'} onClick={() => onNotify('Đã ghi nhận xác nhận gửi đồ trong giao diện demo.')}>Xác nhận đã gửi đồ <Icon name="check_circle" /></Button><a className="button" href={`https://www.google.com/maps/dir/?api=1&destination=${bin.lat},${bin.lng}`} target="_blank" rel="noreferrer"><Icon name="directions" />Chỉ đường</a></div><span className="place-note"><Icon name="info" />Dữ liệu xác nhận chưa được lưu lên máy chủ.</span></div></div></>;
+}
+
+function ProfilePage({ tab, setTab, onNotify }) {
+  const [points, setPoints] = useState(240);
+  const tabs = ['Đổi quà', 'Lịch sử đóng góp', 'Thông tin cá nhân'];
+  return <><PageIntro eyebrow="TÀI KHOẢN CÁ NHÂN" title="Hồ sơ của tôi" description="Theo dõi đóng góp và đổi điểm thưởng cho hành động xanh." /><div className="profile-layout"><aside className="card profile-card"><span className="profile-avatar-large">MA</span><h2>Nguyễn Minh Anh</h2><p>Thành viên từ tháng 3, 2025</p><Status>Thành viên tích cực</Status><div className="profile-side-info"><span><Icon name="mail" />minhanh@example.com</span><span><Icon name="location_on" />Đà Nẵng, Việt Nam</span></div></aside><section className="profile-main"><div className="points-banner card"><div><span className="eyebrow">ĐIỂM THƯỞNG CỦA BẠN</span><strong>{points}<small> điểm</small></strong><p><Icon name="trending_up" />Tuyệt vời! Bạn đang góp phần tạo nên thành phố xanh.</p></div><div className="points-decoration"><Icon name="redeem" /></div></div><div className="profile-tabs">{tabs.map((item) => <button className={tab === item ? 'tab-active' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>{tab === 'Đổi quà' ? <div className="gift-grid">{rewards.map((reward) => <article className="card gift-card" key={reward.name}><span className="gift-icon"><Icon name={reward.icon} /></span><h3>{reward.name}</h3><p>Phần quà xanh dành cho bạn</p><div className="gift-cost"><b>{reward.points}</b> điểm</div><Button disabled={points < reward.points} variant={points >= reward.points ? 'primary' : ''} onClick={() => { setPoints((value) => value - reward.points); onNotify(`Đã đổi ${reward.name} (demo).`); }}>{points >= reward.points ? 'Đổi quà' : 'Chưa đủ điểm'}</Button></article>)}</div> : tab === 'Lịch sử đóng góp' ? <section className="card contribution-list"><div className="section-heading"><div><h2>Đóng góp gần đây</h2><p>Mỗi lượt xác nhận được cộng 10 điểm</p></div></div>{['Chợ Cồn · Điện thoại cũ', 'Công viên 29/3 · Pin và sạc', 'ĐH Bách khoa · Tai nghe'].map((item, index) => <div className="contribution-row" key={item}><span className="contribution-icon"><Icon name="recycling" /></span><span><b>{item}</b><small>{index + 1} ngày trước</small></span><strong>+10 điểm</strong></div>)}</section> : <section className="card personal-info"><h2>Thông tin cá nhân</h2><div><span>Họ và tên</span><b>Nguyễn Minh Anh</b></div><div><span>Email</span><b>minhanh@example.com</b></div><div><span>Vai trò</span><b>Thành viên E-Bin</b></div></section>}</section></div></>;
+}
+
+function AboutPage() {
+  return <><PageIntro eyebrow="KIẾN THỨC XANH" title="Cho thiết bị cũ một vòng đời mới." description="Rác thải điện tử cần được thu gom đúng cách để bảo vệ sức khỏe và môi trường." /><div className="education-hero card"><div><span className="eyebrow">E-WASTE 101</span><h2>Đừng để thiết bị cũ<br />trở thành gánh nặng.</h2><p>Điện thoại, pin, cáp sạc và thiết bị điện tử chứa vật liệu có thể tái chế — nhưng cần được xử lý an toàn.</p><Button variant="primary">Tìm điểm thu gom <Icon name="arrow_forward" /></Button></div><span className="education-art"><Icon name="eco" /></span></div><div className="education-grid"><article className="card education-card"><span className="education-number">01</span><Icon name="battery_alert" /><h3>Phân loại riêng</h3><p>Không bỏ pin, điện thoại hay thiết bị điện tử chung với rác sinh hoạt.</p></article><article className="card education-card"><span className="education-number">02</span><Icon name="location_on" /><h3>Tìm điểm gần bạn</h3><p>Chọn một điểm E-Bin đang tiếp nhận và kiểm tra giờ hoạt động trước khi đến.</p></article><article className="card education-card"><span className="education-number">03</span><Icon name="volunteer_activism" /><h3>Góp một hành động xanh</h3><p>Mỗi lượt đóng góp đều giúp thiết bị được đưa đến đúng nơi xử lý.</p></article></div><section className="card info-banner"><Icon name="lightbulb" /><div><b>Mẹo nhỏ trước khi mang thiết bị đi</b><p>Sao lưu và xóa dữ liệu cá nhân trên điện thoại, máy tính bảng trước khi gửi tái chế.</p></div></section></>;
+}
+
+export default App;
