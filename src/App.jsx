@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import eWasteHome from '../assets/e-waste-home.svg';
+import binCameraGuide from '../assets/bin-camera-guide.svg';
 import {
   collectors as initialCollectors,
   demoAccounts,
@@ -24,21 +25,37 @@ const adminNav = [
   { id: 'devices', label: 'Thiết bị', icon: 'delete_sweep', group: 'Quản lý' },
   { id: 'users', label: 'Người dùng', icon: 'group', group: 'Quản lý' },
   { id: 'collectors', label: 'Đơn vị thu gom', icon: 'local_shipping', group: 'Quản lý' },
+  { id: 'leaderboard', label: 'Bảng xếp hạng', icon: 'emoji_events', group: 'Cộng đồng' },
   { id: 'about', label: 'Hướng dẫn', icon: 'eco', group: 'Thông tin' },
 ];
 
 const collectorNav = adminNav.filter(({ id }) =>
-  ['overview', 'map', 'alerts', 'route', 'image-analysis', 'about'].includes(id),
+  ['overview', 'map', 'alerts', 'route', 'image-analysis', 'leaderboard', 'about'].includes(id),
 );
 const userNav = [
   { id: 'home', label: 'Trang chủ', icon: 'home', group: 'Khám phá' },
+  { id: 'use-bin', label: 'Dùng thùng', icon: 'pin_drop', group: 'Khám phá' },
   { id: 'find', label: 'Tìm thùng gần bạn', icon: 'travel_explore', group: 'Khám phá' },
+  { id: 'leaderboard', label: 'Bảng xếp hạng', icon: 'emoji_events', group: 'Cộng đồng' },
   { id: 'profile', label: 'Hồ sơ của tôi', icon: 'account_circle', group: 'Tài khoản' },
   { id: 'about', label: 'Hướng dẫn phân loại', icon: 'eco', group: 'Thông tin' },
 ];
 
+const mobileNavLabels = {
+  home: 'Trang chủ',
+  'use-bin': 'Dùng thùng',
+  find: 'Tìm điểm',
+  leaderboard: 'Xếp hạng',
+  profile: 'Hồ sơ',
+  overview: 'Tổng quan',
+  map: 'Bản đồ',
+  alerts: 'Cảnh báo',
+  route: 'Lộ trình',
+};
+
 const pageTitles = {
   home: 'Trang chủ',
+  'use-bin': 'Dùng thùng',
   overview: 'Tổng quan vận hành',
   map: 'Bản đồ thùng rác',
   alerts: 'Cảnh báo',
@@ -48,11 +65,31 @@ const pageTitles = {
   devices: 'Quản lý thiết bị',
   users: 'Quản lý người dùng',
   collectors: 'Đơn vị thu gom',
+  leaderboard: 'Bảng xếp hạng',
   find: 'Điểm thu gom gần bạn',
   profile: 'Hồ sơ của tôi',
   about: 'Cùng nhau sống xanh',
   place: 'Chi tiết điểm thu gom',
   bin: 'Chi tiết thiết bị',
+};
+
+const mobilePageTitles = {
+  'use-bin': 'Dùng thùng',
+  overview: 'Tổng quan',
+  map: 'Bản đồ',
+  alerts: 'Cảnh báo',
+  route: 'Lộ trình',
+  'image-analysis': 'Phân tích',
+  stats: 'Thống kê',
+  devices: 'Thiết bị',
+  users: 'Người dùng',
+  collectors: 'Đơn vị thu gom',
+  leaderboard: 'Xếp hạng',
+  find: 'Tìm điểm',
+  profile: 'Hồ sơ',
+  about: 'Hướng dẫn',
+  place: 'Điểm thu gom',
+  bin: 'Thiết bị',
 };
 
 function googleMapsDirectionsUrl(bins) {
@@ -304,6 +341,25 @@ function App() {
   const [profileTab, setProfileTab] = useState('Đổi quà');
   const roleNav = role === 'user' ? userNav : role === 'collector' ? collectorNav : adminNav;
   const nav = publicDemo ? roleNav.filter(({ id }) => id !== 'image-analysis') : roleNav;
+  const mobileNav = role === 'user'
+    ? userNav.filter(({ id }) => ['home', 'use-bin', 'find', 'profile'].includes(id))
+    : nav.filter(({ id }) => ['overview', 'map', 'alerts', 'route'].includes(id));
+
+  useEffect(() => {
+    if (!mobileMenu) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileMenu(false);
+    };
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', closeOnEscape);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [mobileMenu]);
 
   const filteredPlaces = useMemo(() => bins
     .filter((bin) => {
@@ -497,6 +553,7 @@ function App() {
       );
     }
     if (page === 'home' && role === 'user') return <UserHomePage bins={bins} onNavigate={navigate} />;
+    if (page === 'use-bin' && role === 'user') return <UseBinPage />;
     if (page === 'overview') return <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />;
     if (page === 'map') return <MapPage bins={bins} onSelect={setSelectedBin} />;
     if (page === 'alerts') return <AlertsPage alerts={alerts} filter={alertFilter} setFilter={setAlertFilter} onResolve={resolveAlert} onSelectBin={setSelectedBin} />;
@@ -508,6 +565,7 @@ function App() {
     if (page === 'devices') return <DevicesPage bins={bins} setBins={setBins} onNotify={notify} onSelect={setSelectedBin} />;
     if (page === 'users') return <UsersPage />;
     if (page === 'collectors') return <CollectorsPage collectors={collectorList} setCollectors={setCollectorList} onNotify={notify} />;
+    if (page === 'leaderboard') return <LeaderboardPage isDemo={publicDemo || demoAccounts.some((account) => account.email === user?.email)} />;
     if (page === 'find') return <FindPage bins={filteredPlaces} search={search} setSearch={setSearch} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onSelect={setSelectedBin} />;
     if (page === 'profile') return <ProfilePage tab={profileTab} setTab={setProfileTab} onNotify={notify} />;
     if (page === 'about') return <AboutPage />;
@@ -527,7 +585,7 @@ function App() {
   return (
     <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
       {mobileMenu && <button className="mobile-scrim" aria-label="Đóng menu" onClick={() => setMobileMenu(false)} />}
-      <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
+      <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`} aria-label="Menu điều hướng">
         <div className="brand-row">
           <div className="brand-mark"><Icon name="recycling" /></div>
           <div className="brand-name"><b>SMART E-BIN</b><span>Waste, reimagined.</span></div>
@@ -562,7 +620,7 @@ function App() {
         <header className="topbar">
           <div className="topbar-left">
             <button className="icon-button mobile-menu-button" aria-label="Mở menu" onClick={() => setMobileMenu(true)}><Icon name="menu" /></button>
-            <div className="breadcrumbs"><span>Smart E-Bin</span><Icon name="chevron_right" /><b>{currentTitle}</b></div>
+            <div className="breadcrumbs"><span>Smart E-Bin</span><Icon name="chevron_right" /><b className="breadcrumb-desktop-title">{currentTitle}</b><b className="breadcrumb-mobile-title">{mobilePageTitles[page] || currentTitle}</b></div>
           </div>
           <div className="topbar-actions">
             <label className="role-picker"><Icon name={roles[role].icon} /><select aria-label="Chọn vai trò demo" value={role} onChange={(event) => selectRole(event.target.value)}>{Object.entries(roles).map(([key, item]) => <option value={key} key={key}>{item.label}</option>)}</select><Icon name="expand_more" /></label>
@@ -572,6 +630,25 @@ function App() {
         </header>
         <main className="content-area">{renderPage()}</main>
       </section>
+      <nav className="mobile-bottom-nav" aria-label="Điều hướng nhanh">
+        {mobileNav.map((item) => {
+          const activePage = page === 'bin' ? 'overview' : page === 'place' ? 'find' : page;
+          const isActive = activePage === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`mobile-nav-link ${isActive ? 'mobile-nav-active' : ''}`}
+              aria-label={item.label}
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => navigate(item.id)}
+            >
+              <Icon name={item.icon} />
+              <span>{mobileNavLabels[item.id] || item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
       {selectedBin && (page === 'overview' || page === 'map' || page === 'alerts' || page === 'devices' || page === 'find')
         && <BinQuickView bin={selectedBin} role={role} onClose={() => setSelectedBin(null)} onOpen={openSelectedBin} />}
       {toast && <div className="toast"><Icon name="check_circle" />{toast}</div>}
@@ -1247,6 +1324,223 @@ function UsersPage() {
   const [query, setQuery] = useState('');
   const filtered = members.filter((member) => `${member.name} ${member.email}`.toLowerCase().includes(query.toLowerCase()));
   return <><PageIntro eyebrow="CỘNG ĐỒNG E-BIN" title="Quản lý người dùng" description="Theo dõi thành viên và lịch sử đóng góp xanh." action={<Button><Icon name="download" />Xuất danh sách</Button>} /><div className="metrics-grid"><Metric label="Tổng thành viên" value="2.480" note="tài khoản đã đăng ký" icon="group" /><Metric label="Đã đóng góp" value="1.862" note="trong tháng này" icon="volunteer_activism" tone="blue" /><Metric label="Tổng lượt gửi" value="12.840" note="trên toàn hệ thống" icon="recycling" tone="purple" /></div><section className="card table-card"><div className="table-toolbar"><div><h2>Thành viên gần đây</h2><p>Thông tin hoạt động của người dùng</p></div><div className="search-control"><Icon name="search" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm tên hoặc email" /></div></div><div className="table-scroll"><table><thead><tr><th>Thành viên</th><th>Lượt đóng góp</th><th>Điểm thưởng</th><th>Hoạt động gần nhất</th><th /></tr></thead><tbody>{filtered.map((member) => <tr key={member.email}><td><div className="member-cell"><span className="user-avatar">{member.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span><span><b>{member.name}</b><small>{member.email}</small></span></div></td><td>{member.contributions} lượt</td><td><b className="text-green">{member.points} điểm</b></td><td>{member.lastSeen}</td><td><button className="icon-button" aria-label="Xem người dùng"><Icon name="more_horiz" /></button></td></tr>)}</tbody></table></div></section></>;
+}
+
+function UseBinPage() {
+  const [address, setAddress] = useState('');
+  const [sessionId, setSessionId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [step, setStep] = useState('address');
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const startSession = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/bin-sessions/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address }),
+      });
+      const payload = await readApiResponse(response);
+      if (typeof payload.sessionId !== 'string' || !payload.sessionId) {
+        throw new Error('API không trả về phiên sử dụng thùng hợp lệ.');
+      }
+      setSessionId(payload.sessionId);
+      setStep('otp');
+      setOtp('');
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Không thể bắt đầu sử dụng thùng.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const verifyOtp = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/bin-sessions/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, code: otp }),
+      });
+      const payload = await readApiResponse(response);
+      if (payload.status !== 'awaiting_scan') {
+        throw new Error('Thùng chưa sẵn sàng để quét. Vui lòng thử lại.');
+      }
+      setStep('scan');
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Không thể xác nhận OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const resetFlow = () => {
+    setAddress('');
+    setSessionId('');
+    setOtp('');
+    setError('');
+    setStep('address');
+  };
+
+  return (
+    <>
+      <PageIntro eyebrow="SỬ DỤNG E-BIN" title="Dùng thùng tại chỗ" description="Xác nhận thùng bằng OTP trên màn hình OLED, sau đó quét vật cần bỏ." />
+      <section className="card use-bin-card">
+        <div className="use-bin-steps" aria-label="Các bước sử dụng">
+          <span className={step === 'address' ? 'use-bin-step-active' : ''}><b>1</b> Địa chỉ</span>
+          <span className={step === 'otp' ? 'use-bin-step-active' : ''}><b>2</b> Xác nhận OTP</span>
+          <span className={step === 'scan' ? 'use-bin-step-active' : ''}><b>3</b> Camera thùng</span>
+        </div>
+        {step === 'address' && (
+          <form className="use-bin-form" onSubmit={startSession}>
+            <label htmlFor="use-bin-address">Địa chỉ hoặc tên thùng bạn đang đứng</label>
+            <input id="use-bin-address" value={address} onChange={(event) => setAddress(event.target.value)} maxLength={160} placeholder="Ví dụ: E-Bin công viên A, đường ..." required />
+            <p className="use-bin-hint"><Icon name="info" />Địa chỉ được lưu cho phiên này. Lệnh sẽ gửi đến ESP32 đang kết nối với hệ thống.</p>
+            <Button type="submit" variant="primary" disabled={isSubmitting}><Icon name="pin_drop" />{isSubmitting ? 'Đang kết nối...' : 'Xác nhận thùng'}</Button>
+          </form>
+        )}
+        {step === 'otp' && (
+          <form className="use-bin-form" onSubmit={verifyOtp}>
+            <div className="use-bin-instruction"><Icon name="pin_drop" /><span><b>Thùng: {address}</b><small>Nhập mã 6 số đang hiển thị trên màn hình OLED của thùng.</small></span></div>
+            <label htmlFor="use-bin-otp">Mã OTP</label>
+            <input id="use-bin-otp" className="use-bin-otp" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" maxLength={6} value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="••••••" required />
+            <Button type="submit" variant="primary" disabled={isSubmitting || otp.length !== 6}><Icon name="lock_open" />{isSubmitting ? 'Đang xác nhận...' : 'Xác nhận OTP'}</Button>
+          </form>
+        )}
+        {step === 'scan' && (
+          <section className="use-bin-camera-guide" aria-labelledby="use-bin-scan-title">
+            <div className="use-bin-camera-guide-copy">
+              <span className="use-bin-camera-guide-icon"><Icon name="center_focus_strong" /></span>
+              <h2 id="use-bin-scan-title">Đưa vật đến camera trên thùng</h2>
+              <p>Đặt vật cần bỏ trước camera được gắn trên thùng để hệ thống kiểm tra.</p>
+            </div>
+            <img src={binCameraGuide} alt="Mô phỏng người đưa vật điện tử trước camera của thùng rác" />
+            {error && <p className="use-bin-error" role="alert"><Icon name="error" />{error}</p>}
+            <Button className="use-bin-reset" onClick={resetFlow}><Icon name="restart_alt" />Bắt đầu lại</Button>
+          </section>
+        )}
+        {error && step !== 'scan' && <p className="use-bin-error" role="alert"><Icon name="error" />{error}</p>}
+        {step !== 'address' && step !== 'scan' && <Button className="use-bin-reset" onClick={resetFlow}><Icon name="restart_alt" />Bắt đầu lại</Button>}
+      </section>
+    </>
+  );
+}
+
+function LeaderboardPage({ isDemo }) {
+  const [users, setUsers] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    if (isDemo) {
+      setUsers([...members].sort((a, b) => b.points - a.points));
+      setError('');
+      setIsLoading(false);
+      return () => { active = false; };
+    }
+
+    setIsLoading(true);
+    setError('');
+    fetch('/api/leaderboard', { headers: { Accept: 'application/json' } })
+      .then(readApiResponse)
+      .then((result) => {
+        if (!Array.isArray(result.users) || result.users.some((entry) => (
+          !entry
+          || typeof entry.name !== 'string'
+          || typeof entry.points !== 'number'
+          || typeof entry.contributions !== 'number'
+        ))) {
+          throw new Error('API không trả về danh sách xếp hạng hợp lệ.');
+        }
+        if (active) setUsers(result.users);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError instanceof Error ? requestError.message : 'Không thể tải bảng xếp hạng.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [isDemo]);
+
+  const sortedUsers = [...users].sort((a, b) => b.points - a.points);
+  const formatPoints = (points) => new Intl.NumberFormat('vi-VN').format(points);
+  const podium = [sortedUsers[1], sortedUsers[0], sortedUsers[2]];
+
+  return (
+    <>
+      <PageIntro eyebrow="CỘNG ĐỒNG E-BIN" title="Bảng xếp hạng" description="Vinh danh những thành viên tích cực đóng góp điểm xanh cho cộng đồng." />
+      {isDemo && <div className="leaderboard-demo-note"><Icon name="info" />Dữ liệu minh họa dành cho chế độ demo.</div>}
+      {isLoading ? (
+        <div className="card empty-state"><Icon name="hourglass_top" /><b>Đang tải bảng xếp hạng</b></div>
+      ) : error ? (
+        <div className="card empty-state leaderboard-error"><Icon name="error_outline" /><b>Không thể tải bảng xếp hạng</b><span>{error}</span></div>
+      ) : sortedUsers.length === 0 ? (
+        <div className="card empty-state"><Icon name="emoji_events" /><b>Chưa có thành viên xếp hạng</b><span>Điểm đóng góp sẽ được hiển thị tại đây.</span></div>
+      ) : (
+        <>
+          <section className="leaderboard-podium" aria-label="Ba thành viên dẫn đầu">
+            {podium.map((member, index) => member && (
+              <article className={`card podium-card podium-place-${index === 0 ? 2 : index === 1 ? 1 : 3}`} key={member.name}>
+                <span className="podium-medal"><Icon name={index === 1 ? 'emoji_events' : 'workspace_premium'} /></span>
+                <span className="podium-rank">HẠNG {index === 0 ? 2 : index === 1 ? 1 : 3}</span>
+                <span className="podium-avatar">{member.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span>
+                <b className="podium-name">{member.name}</b>
+                <strong>{formatPoints(member.points)} <small>điểm</small></strong>
+                <span className="podium-contributions"><Icon name="recycling" />{member.contributions} lượt</span>
+              </article>
+            ))}
+          </section>
+          <section className="card table-card leaderboard-table-card">
+            <div className="table-toolbar"><div><h2>Thành viên tích cực</h2><p>{sortedUsers.length} thành viên · Xếp theo tổng điểm</p></div><span className="leaderboard-total"><Icon name="group" />{sortedUsers.length}</span></div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>Hạng</th><th>Thành viên</th><th>Lượt đóng góp</th><th>Điểm thưởng</th></tr></thead>
+                <tbody>{sortedUsers.map((member, index) => (
+                  <tr key={`${member.name}-${index}`} className={index < 3 ? 'leaderboard-top-row' : ''}>
+                    <td><span className={`leaderboard-position ${index < 3 ? `leaderboard-position-${index + 1}` : ''}`}>{String(index + 1).padStart(2, '0')}</span></td>
+                    <td><div className="member-cell"><span className="user-avatar">{member.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span><b>{member.name}</b></div></td>
+                    <td>{formatPoints(member.contributions)} lượt</td>
+                    <td><b className="text-green leaderboard-points">{formatPoints(member.points)} điểm</b></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+            <ol className="leaderboard-mobile-list" aria-label="Bảng xếp hạng thành viên">
+              {sortedUsers.map((member, index) => (
+                <li className="leaderboard-mobile-row" key={`mobile-${member.name}-${index}`}>
+                  <span className={`leaderboard-position ${index < 3 ? `leaderboard-position-${index + 1}` : ''}`}>
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
+                  <div className="leaderboard-mobile-member">
+                    <span className="user-avatar">{member.name.split(' ').slice(-2).map((part) => part[0]).join('')}</span>
+                    <span>
+                      <b>{member.name}</b>
+                      <small><Icon name="recycling" />{formatPoints(member.contributions)} lượt đóng góp</small>
+                    </span>
+                  </div>
+                  <strong className="leaderboard-mobile-points">
+                    {formatPoints(member.points)}
+                    <small>điểm</small>
+                  </strong>
+                </li>
+              ))}
+            </ol>
+          </section>
+        </>
+      )}
+    </>
+  );
 }
 
 function CollectorsPage({ collectors, setCollectors, onNotify }) {

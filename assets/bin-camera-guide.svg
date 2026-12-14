@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" role="img" aria-labelledby="title desc">
+  <title id="title">Đưa vật đến camera trên thùng</title>
+  <desc id="desc">Hình mô phỏng vật điện tử được đưa trước camera gắn trên thùng E-Bin.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#eef7f1"/>
+      <stop offset="1" stop-color="#dceee2"/>
+    </linearGradient>
+    <linearGradient id="bin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#53a978"/>
+      <stop offset="1" stop-color="#287a53"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="300" rx="24" fill="url(#bg)"/>
+  <circle cx="536" cy="54" r="82" fill="#fff" opacity=".38"/>
+  <circle cx="73" cy="266" r="93" fill="#fff" opacity=".32"/>
+
+  <g transform="translate(408 47)">
+    <rect x="0" y="30" width="150" height="185" rx="18" fill="url(#bin)"/>
+    <rect x="-10" y="14" width="170" height="34" rx="12" fill="#1f6548"/>
+    <rect x="12" y="62" width="126" height="102" rx="12" fill="#2f8a60"/>
+    <rect x="22" y="74" width="106" height="53" rx="8" fill="#1f5e43"/>
+    <circle cx="75" cy="100" r="17" fill="#20352c"/>
+    <circle cx="75" cy="100" r="9" fill="#91d7ab"/>
+    <circle cx="75" cy="100" r="4" fill="#e8fff0"/>
+    <rect x="44" y="139" width="62" height="8" rx="4" fill="#a9dabc"/>
+    <path d="M35 205h80" stroke="#19593f" stroke-width="10" stroke-linecap="round"/>
+  </g>
+
+  <g transform="translate(111 66)">
+    <path d="M42 161c10-22 26-36 48-43l20-6c10-3 20 2 23 12 3 9-2 18-11 21l-23 8 76-31c10-4 21 1 25 11 4 9-1 20-10 24l-72 30 54-6c11-1 20 7 21 18 1 10-7 19-17 20l-91 9c-26 3-50-10-62-33l-21-39c-5-10-1-22 9-27 10-5 22-1 27 9l14 23z" fill="#dba57d"/>
+    <path d="M126 58c18-13 42-10 55 7l28 38-34 25-25-34-27 20z" fill="#dba57d"/>
+    <rect x="173" y="64" width="114" height="72" rx="12" fill="#3e4d47" transform="rotate(17 173 64)"/>
+    <rect x="188" y="77" width="82" height="44" rx="6" fill="#7f968b" transform="rotate(17 188 77)"/>
+    <circle cx="263" cy="119" r="7" fill="#d5dfda"/>
+    <path d="M72 164l30 27" stroke="#c89069" stroke-width="7" stroke-linecap="round"/>
+  </g>
+
+  <path d="M326 126c40-18 81-20 119-5" fill="none" stroke="#3b9667" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 12"/>
+  <path d="M431 109l15 12-16 10" fill="none" stroke="#3b9667" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="322" y="99" fill="#347c58" font-family="Arial, sans-serif" font-size="18" font-weight="700">Đưa vật vào vùng camera</text>
+</svg>

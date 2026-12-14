@@ -133,6 +133,11 @@ export const members = [
   { name: 'Trần Quốc Bảo', email: 'quocbao@example.com', contributions: 12, points: 120, lastSeen: 'Hôm qua' },
   { name: 'Lê Thu Hà', email: 'thuha@example.com', contributions: 9, points: 90, lastSeen: '3 ngày trước' },
   { name: 'Phạm Gia Huy', email: 'giahuy@example.com', contributions: 6, points: 60, lastSeen: 'Tuần này' },
+  { name: 'Võ Hoàng Nam', email: 'hoangnam@example.com', contributions: 42, points: 420, lastSeen: 'Hôm nay' },
+  { name: 'Đặng Ngọc Linh', email: 'ngoclinh@example.com', contributions: 35, points: 350, lastSeen: 'Hôm nay' },
+  { name: 'Bùi Khánh Vy', email: 'khanhvy@example.com', contributions: 29, points: 290, lastSeen: 'Hôm qua' },
+  { name: 'Phan Đức Long', email: 'duclong@example.com', contributions: 24, points: 240, lastSeen: 'Hôm qua' },
+  { name: 'Đỗ Hải Yến', email: 'haiyen@example.com', contributions: 15, points: 150, lastSeen: 'Tuần này' },
 ];
 
 export const rewards = [
