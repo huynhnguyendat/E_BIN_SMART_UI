@@ -273,7 +273,7 @@ const CONFIG={
   BROKER_URL:'wss://broker.emqx.io:8084/mqtt',     
   MQTT_USER:'',MQTT_PASS:'',                       
   TOPIC_ROOT:'ebin',                               
-  AUTH_URL:'',REGISTER_URL:'',                      
+  AUTH_URL:'http://localhost:5000/api/login',REGISTER_URL:'http://localhost:5000/api/register',
   DEPOT:[16.0544,108.2022],                        // Điểm xuất phát (Ví dụ: Đà Nẵng)
   OFFLINE_MS:90000,                                
   IDLE_MS:30*60000,                                
@@ -529,7 +529,7 @@ register:{render:()=>`<div class="auth-page">
  <section class="card auth-card"><h1>Tạo tài khoản</h1><p>Điền thông tin của bạn để đăng ký thành viên.</p>
  <form onsubmit="doRegister(event);return false"><label for="regName">Họ và tên</label><input id="regName" type="text" autocomplete="name" maxlength="60" placeholder="Nguyễn Minh Anh" required>
  <label for="regEmail">Email</label><input id="regEmail" type="email" autocomplete="email" placeholder="name@example.com" required>
- <label for="regPassword">Mật khẩu</label><input id="regPassword" type="password" autocomplete="new-password" minlength="8" placeholder="Ít nhất 8 ký tự" required>
+ <label for="regPassword">Mật khẩu</label><input id="regPassword" type="password" autocomplete="new-password" minlength="8" maxlength="4096" placeholder="Ít nhất 8 ký tự" required>
  <label for="regConfirm">Xác nhận mật khẩu</label><input id="regConfirm" type="password" autocomplete="new-password" minlength="8" placeholder="Nhập lại mật khẩu" required>
  <button class="btn p auth-submit">Tạo tài khoản</button></form>
  ${CONFIG.DEMO&&!CONFIG.REGISTER_URL?'<div class="auth-notice">Chế độ demo: tài khoản mới chỉ tồn tại trong phiên hiện tại.</div>':''}
@@ -906,11 +906,16 @@ async function doLogin(ev){
   if(Date.now()<lockUntil)return toast('Thử lại sau '+Math.ceil((lockUntil-Date.now())/1000)+' giây');
   const e=$('em').value.trim().toLowerCase(),p=$('pw').value;let u=null;
   try{
-    if(CONFIG.AUTH_URL){
+    if(CONFIG.DEMO){
+      const a=ACC.find(x=>x.e==e&&x.p==p);
+      if(a)u={email:a.e,role:a.role,name:a.name,uid:a.uid||''};
+    }
+    if(!u&&CONFIG.AUTH_URL){
       const r=await fetch(CONFIG.AUTH_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e,password:p}),credentials:'omit'});
-      if(r.ok){const d=await r.json();if(d&&ROLES[d.role])u={email:e,role:d.role,name:String(d.name||e),uid:String(d.uid||''),token:d.token}}
-    }else if(CONFIG.DEMO){const a=ACC.find(x=>x.e==e&&x.p==p);if(a)u={email:a.e,role:a.role,name:a.name,uid:a.uid||''}}
-    else return toast('Chưa cấu hình máy chủ đăng nhập (AUTH_URL)');
+      const d=await r.json();
+      if(!r.ok&&r.status!=401)return toast(d&&typeof d.error=='string'?d.error:'Máy chủ đăng nhập đang gặp sự cố');
+      if(r.ok&&d&&ROLES[d.role])u={email:e,role:d.role,name:String(d.name||e),uid:String(d.uid||''),token:d.token}
+    }else if(!u&&!CONFIG.DEMO)return toast('Chưa cấu hình máy chủ đăng nhập (AUTH_URL)');
   }catch(err){return toast('Không kết nối được máy chủ đăng nhập')}
   if(!u){if(++fails>=5){lockUntil=Date.now()+30000;fails=0;toast('Sai quá 5 lần – tạm khóa 30 giây')}else toast('Sai email hoặc mật khẩu');return}
   rememberMember(u);
@@ -933,8 +938,10 @@ async function doRegister(ev){
     try{
       const r=await fetch(CONFIG.REGISTER_URL,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({name,email,password}),credentials:'omit'});
-      if(!r.ok)return toast('Không thể tạo tài khoản (mã lỗi '+r.status+')');
-      u={email,role:'user',name,uid:'u'+Date.now().toString(36)};
+      const result=await r.json();
+      if(!r.ok)return toast(result&&typeof result.error=='string'?result.error:'Không thể tạo tài khoản (mã lỗi '+r.status+')');
+      if(!result||typeof result.uid!='string'||!result.uid)return toast('Máy chủ không trả về mã người dùng hợp lệ');
+      u={email,role:'user',name,uid:result.uid};
     }catch(err){return toast('Không kết nối được máy chủ đăng ký')}
   }else if(CONFIG.DEMO){
     const uid='u'+Date.now().toString(36);

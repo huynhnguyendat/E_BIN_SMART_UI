@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import eWasteHome from '../assets/e-waste-home.svg';
 import {
   collectors as initialCollectors,
   demoAccounts,
@@ -30,12 +31,14 @@ const collectorNav = adminNav.filter(({ id }) =>
   ['overview', 'map', 'alerts', 'route', 'image-analysis', 'about'].includes(id),
 );
 const userNav = [
-  { id: 'find', label: 'Tìm điểm thu gom', icon: 'travel_explore', group: 'Khám phá' },
+  { id: 'home', label: 'Trang chủ', icon: 'home', group: 'Khám phá' },
+  { id: 'find', label: 'Tìm thùng gần bạn', icon: 'travel_explore', group: 'Khám phá' },
   { id: 'profile', label: 'Hồ sơ của tôi', icon: 'account_circle', group: 'Tài khoản' },
   { id: 'about', label: 'Hướng dẫn phân loại', icon: 'eco', group: 'Thông tin' },
 ];
 
 const pageTitles = {
+  home: 'Trang chủ',
   overview: 'Tổng quan vận hành',
   map: 'Bản đồ thùng rác',
   alerts: 'Cảnh báo',
@@ -294,6 +297,8 @@ function App() {
   const [statusFilter, setStatusFilter] = useState('Tất cả');
   const [alertFilter, setAlertFilter] = useState('Chưa xử lý');
   const [toast, setToast] = useState('');
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
   const [selectedBin, setSelectedBin] = useState(null);
   const [selectedRoute, setSelectedRoute] = useState(['ebin-01']);
   const [profileTab, setProfileTab] = useState('Đổi quà');
@@ -319,7 +324,7 @@ function App() {
   const openDemo = (account) => {
     setRole(account.role);
     setUser(account);
-    setPage(account.role === 'user' ? 'find' : 'overview');
+    setPage(account.role === 'user' ? 'home' : 'overview');
     setMobileMenu(false);
   };
 
@@ -327,7 +332,7 @@ function App() {
     setRole(nextRole);
     setUser(demoAccounts.find((account) => account.role === nextRole));
     setSelectedBin(null);
-    setPage(nextRole === 'user' ? 'find' : 'overview');
+    setPage(nextRole === 'user' ? 'home' : 'overview');
   };
 
   const navigate = (nextPage) => {
@@ -372,19 +377,126 @@ function App() {
     setSelectedBin((current) => current ? update(current) : current);
   }, []);
 
-  const handleSignIn = (event) => {
+  const handleSignIn = async (event) => {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
-    const account = demoAccounts.find((item) => item.email === formData.get('email') && item.password === formData.get('password'));
-    if (!account) {
-      notify('Thông tin đăng nhập demo chưa chính xác.');
+    const email = String(formData.get('email') || '').trim().toLowerCase();
+    const password = String(formData.get('password') || '');
+    const account = demoAccounts.find((item) => item.email === email && item.password === password);
+    if (account) {
+      openDemo(account);
       return;
     }
-    openDemo(account);
+    if (isSigningIn) return;
+
+    setIsSigningIn(true);
+    try {
+      const response = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const result = await readApiResponse(response);
+      if (
+        typeof result.uid !== 'string'
+        || !result.uid
+        || typeof result.name !== 'string'
+        || typeof result.email !== 'string'
+        || typeof result.token !== 'string'
+        || !result.token
+        || !roles[result.role]
+      ) {
+        throw new Error('API không trả về thông tin tài khoản hợp lệ.');
+      }
+
+      setUser(result);
+      setRole(result.role);
+      setPage(result.role === 'user' ? 'home' : 'overview');
+      notify('Đăng nhập thành công.');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Không thể đăng nhập lúc này.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleRegister = async (event) => {
+    event.preventDefault();
+    if (isRegistering) return;
+    const formData = new FormData(event.currentTarget);
+    const name = String(formData.get('name') || '').trim();
+    const email = String(formData.get('email') || '').trim().toLowerCase();
+    const password = String(formData.get('password') || '');
+    const confirmPassword = String(formData.get('confirmPassword') || '');
+
+    if (!name || name.length > 60) {
+      notify('Họ tên phải từ 1 đến 60 ký tự.');
+      return;
+    }
+    if (password.length < 8) {
+      notify('Mật khẩu phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      notify('Mật khẩu xác nhận không khớp.');
+      return;
+    }
+
+    setIsRegistering(true);
+    try {
+      const response = await fetch('/api/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, password }),
+      });
+      const result = await readApiResponse(response);
+      if (
+        result.role !== 'user'
+        || typeof result.uid !== 'string'
+        || !result.uid
+        || typeof result.name !== 'string'
+        || typeof result.email !== 'string'
+      ) {
+        throw new Error('API không trả về thông tin tài khoản hợp lệ.');
+      }
+
+      setUser({
+        uid: result.uid,
+        name: result.name,
+        email: result.email,
+        role: 'user',
+      });
+      setRole('user');
+      setPage('home');
+      notify('Đăng ký thành công. Chào mừng bạn đến với Smart E-Bin!');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Không thể đăng ký lúc này.');
+    } finally {
+      setIsRegistering(false);
+    }
   };
 
   const renderPage = () => {
-    if (page === 'login') return <LoginPage onLogin={handleSignIn} onDemo={openDemo} />;
+    if (page === 'login') {
+      return (
+        <LoginPage
+          onLogin={handleSignIn}
+          onDemo={openDemo}
+          onRegister={() => setPage('register')}
+          isSubmitting={isSigningIn}
+        />
+      );
+    }
+    if (page === 'register') {
+      return (
+        <RegisterPage
+          onRegister={handleRegister}
+          onLogin={() => setPage('login')}
+          isSubmitting={isRegistering}
+        />
+      );
+    }
+    if (page === 'home' && role === 'user') return <UserHomePage bins={bins} onNavigate={navigate} />;
     if (page === 'overview') return <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />;
     if (page === 'map') return <MapPage bins={bins} onSelect={setSelectedBin} />;
     if (page === 'alerts') return <AlertsPage alerts={alerts} filter={alertFilter} setFilter={setAlertFilter} onResolve={resolveAlert} onSelectBin={setSelectedBin} />;
@@ -467,7 +579,7 @@ function App() {
   );
 }
 
-function LoginPage({ onLogin, onDemo }) {
+function AuthLayout({ children }) {
   return (
     <div className="login-layout">
       <section className="login-story">
@@ -485,33 +597,68 @@ function LoginPage({ onLogin, onDemo }) {
         </div>
         <span className="story-footnote">♻  Giảm rác thải · Tăng giá trị tuần hoàn</span>
       </section>
-      <section className="login-panel">
-        <div className="login-form-wrap">
-          <span className="eyebrow">CHÀO MỪNG TRỞ LẠI</span>
-          <h2>Đăng nhập hệ thống</h2>
-          <p className="login-subtitle">Sử dụng tài khoản demo để khám phá giao diện.</p>
-          <form onSubmit={onLogin}>
-            <label htmlFor="email">Email</label>
-            <div className="input-with-icon"><Icon name="mail" /><input autoComplete="username" id="email" name="email" type="email" placeholder="name@example.com" required /></div>
-            <label htmlFor="password">Mật khẩu</label>
-            <div className="input-with-icon"><Icon name="lock" /><input autoComplete="current-password" id="password" name="password" type="password" placeholder="Nhập mật khẩu" required /></div>
-            <div className="login-options"><label className="check-label"><input type="checkbox" /> Ghi nhớ đăng nhập</label><a href="#demo">Quên mật khẩu?</a></div>
-            <Button variant="primary" className="login-submit" type="submit">Đăng nhập <Icon name="arrow_forward" /></Button>
-          </form>
-          <div className="demo-divider"><span />Tài khoản dùng thử<span /></div>
-          <div className="demo-accounts">
-            {demoAccounts.map((account) => (
-              <button key={account.role} onClick={() => onDemo(account)} className="demo-account">
-                <span className={`demo-avatar demo-${account.role}`}><Icon name={roles[account.role].icon} /></span>
-                <span><b>{roles[account.role].shortLabel}</b><small>{account.email}</small></span>
-                <Icon name="arrow_outward" className="demo-arrow" />
-              </button>
-            ))}
-          </div>
-          <p className="api-note"><Icon name="info" /> Đây là bản giao diện demo; API Flask sẽ được tích hợp sau.</p>
-        </div>
-      </section>
+      <section className="login-panel">{children}</section>
     </div>
+  );
+}
+
+function LoginPage({ onLogin, onDemo, onRegister, isSubmitting }) {
+  return (
+    <AuthLayout>
+      <div className="login-form-wrap">
+        <span className="eyebrow">CHÀO MỪNG TRỞ LẠI</span>
+        <h2>Đăng nhập hệ thống</h2>
+        <p className="login-subtitle">Đăng nhập tài khoản E-Bin hoặc chọn một tài khoản demo.</p>
+        <form onSubmit={onLogin}>
+          <label htmlFor="email">Email</label>
+          <div className="input-with-icon"><Icon name="mail" /><input autoComplete="username" id="email" name="email" type="email" placeholder="name@example.com" required /></div>
+          <label htmlFor="password">Mật khẩu</label>
+          <div className="input-with-icon"><Icon name="lock" /><input autoComplete="current-password" id="password" name="password" type="password" placeholder="Nhập mật khẩu" required /></div>
+          <div className="login-options"><label className="check-label"><input type="checkbox" /> Ghi nhớ đăng nhập</label><a href="#demo">Quên mật khẩu?</a></div>
+          <Button variant="primary" className="login-submit" type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Đang đăng nhập...' : <>Đăng nhập <Icon name="arrow_forward" /></>}
+          </Button>
+        </form>
+        <p className="auth-switch">Chưa có tài khoản? <button type="button" onClick={onRegister}>Đăng ký ngay</button></p>
+        <div className="demo-divider"><span />Tài khoản dùng thử<span /></div>
+        <div className="demo-accounts">
+          {demoAccounts.map((account) => (
+            <button key={account.role} onClick={() => onDemo(account)} className="demo-account">
+              <span className={`demo-avatar demo-${account.role}`}><Icon name={roles[account.role].icon} /></span>
+              <span><b>{roles[account.role].shortLabel}</b><small>{account.email}</small></span>
+              <Icon name="arrow_outward" className="demo-arrow" />
+            </button>
+          ))}
+        </div>
+        <p className="api-note"><Icon name="info" /> Đăng ký tài khoản mới cần API Flask đang chạy.</p>
+      </div>
+    </AuthLayout>
+  );
+}
+
+function RegisterPage({ onRegister, onLogin, isSubmitting }) {
+  return (
+    <AuthLayout>
+      <div className="login-form-wrap register-form-wrap">
+        <span className="eyebrow">BẮT ĐẦU SỐNG XANH</span>
+        <h2>Tạo tài khoản</h2>
+        <p className="login-subtitle">Gia nhập cộng đồng và theo dõi hành trình tái chế của bạn.</p>
+        <form onSubmit={onRegister}>
+          <label htmlFor="register-name">Họ và tên</label>
+          <div className="input-with-icon"><Icon name="person" /><input autoComplete="name" id="register-name" name="name" type="text" maxLength={60} placeholder="Nguyễn Minh Anh" required /></div>
+          <label htmlFor="register-email">Email</label>
+          <div className="input-with-icon"><Icon name="mail" /><input autoComplete="email" id="register-email" name="email" type="email" maxLength={254} placeholder="name@example.com" required /></div>
+          <label htmlFor="register-password">Mật khẩu</label>
+          <div className="input-with-icon"><Icon name="lock" /><input autoComplete="new-password" id="register-password" name="password" type="password" minLength={8} maxLength={4096} placeholder="Ít nhất 8 ký tự" required /></div>
+          <label htmlFor="register-confirm-password">Xác nhận mật khẩu</label>
+          <div className="input-with-icon"><Icon name="lock_reset" /><input autoComplete="new-password" id="register-confirm-password" name="confirmPassword" type="password" minLength={8} maxLength={4096} placeholder="Nhập lại mật khẩu" required /></div>
+          <Button variant="primary" className="login-submit register-submit" type="submit" disabled={isSubmitting}>
+            {isSubmitting ? 'Đang tạo tài khoản...' : <>Tạo tài khoản <Icon name="arrow_forward" /></>}
+          </Button>
+        </form>
+        <p className="auth-switch">Đã có tài khoản? <button type="button" onClick={onLogin}>Đăng nhập</button></p>
+      </div>
+    </AuthLayout>
   );
 }
 
@@ -1352,8 +1499,197 @@ function PlacePage({ bin, onBack, onNotify }) {
 
 function ProfilePage({ tab, setTab, onNotify }) {
   const [points, setPoints] = useState(240);
+  const [selectedReward, setSelectedReward] = useState(null);
   const tabs = ['Đổi quà', 'Lịch sử đóng góp', 'Thông tin cá nhân'];
-  return <><PageIntro eyebrow="TÀI KHOẢN CÁ NHÂN" title="Hồ sơ của tôi" description="Theo dõi đóng góp và đổi điểm thưởng cho hành động xanh." /><div className="profile-layout"><aside className="card profile-card"><span className="profile-avatar-large">MA</span><h2>Nguyễn Minh Anh</h2><p>Thành viên từ tháng 3, 2025</p><Status>Thành viên tích cực</Status><div className="profile-side-info"><span><Icon name="mail" />minhanh@example.com</span><span><Icon name="location_on" />Đà Nẵng, Việt Nam</span></div></aside><section className="profile-main"><div className="points-banner card"><div><span className="eyebrow">ĐIỂM THƯỞNG CỦA BẠN</span><strong>{points}<small> điểm</small></strong><p><Icon name="trending_up" />Tuyệt vời! Bạn đang góp phần tạo nên thành phố xanh.</p></div><div className="points-decoration"><Icon name="redeem" /></div></div><div className="profile-tabs">{tabs.map((item) => <button className={tab === item ? 'tab-active' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>{tab === 'Đổi quà' ? <div className="gift-grid">{rewards.map((reward) => <article className="card gift-card" key={reward.name}><span className="gift-icon"><Icon name={reward.icon} /></span><h3>{reward.name}</h3><p>Phần quà xanh dành cho bạn</p><div className="gift-cost"><b>{reward.points}</b> điểm</div><Button disabled={points < reward.points} variant={points >= reward.points ? 'primary' : ''} onClick={() => { setPoints((value) => value - reward.points); onNotify(`Đã đổi ${reward.name} (demo).`); }}>{points >= reward.points ? 'Đổi quà' : 'Chưa đủ điểm'}</Button></article>)}</div> : tab === 'Lịch sử đóng góp' ? <section className="card contribution-list"><div className="section-heading"><div><h2>Đóng góp gần đây</h2><p>Mỗi lượt xác nhận được cộng 10 điểm</p></div></div>{['Chợ Cồn · Điện thoại cũ', 'Công viên 29/3 · Pin và sạc', 'ĐH Bách khoa · Tai nghe'].map((item, index) => <div className="contribution-row" key={item}><span className="contribution-icon"><Icon name="recycling" /></span><span><b>{item}</b><small>{index + 1} ngày trước</small></span><strong>+10 điểm</strong></div>)}</section> : <section className="card personal-info"><h2>Thông tin cá nhân</h2><div><span>Họ và tên</span><b>Nguyễn Minh Anh</b></div><div><span>Email</span><b>minhanh@example.com</b></div><div><span>Vai trò</span><b>Thành viên E-Bin</b></div></section>}</section></div></>;
+  useEffect(() => {
+    if (!selectedReward) return undefined;
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setSelectedReward(null);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [selectedReward]);
+
+  return <>
+    <PageIntro eyebrow="TÀI KHOẢN CÁ NHÂN" title="Hồ sơ của tôi" description="Theo dõi đóng góp và đổi điểm thưởng cho hành động xanh." />
+    <div className="profile-layout">
+      <aside className="card profile-card">
+        <span className="profile-avatar-large">MA</span>
+        <h2>Nguyễn Minh Anh</h2>
+        <p>Thành viên từ tháng 3, 2025</p>
+        <Status>Thành viên tích cực</Status>
+        <div className="profile-side-info">
+          <span><Icon name="mail" />minhanh@example.com</span>
+          <span><Icon name="location_on" />Đà Nẵng, Việt Nam</span>
+        </div>
+      </aside>
+      <section className="profile-main">
+        <div className="points-banner card">
+          <div>
+            <span className="eyebrow">ĐIỂM THƯỞNG CỦA BẠN</span>
+            <strong>{points}<small> điểm</small></strong>
+            <p><Icon name="trending_up" />Tuyệt vời! Bạn đang góp phần tạo nên thành phố xanh.</p>
+          </div>
+          <div className="points-decoration"><Icon name="redeem" /></div>
+        </div>
+        <div className="profile-tabs">
+          {tabs.map((item) => <button className={tab === item ? 'tab-active' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}
+        </div>
+        {tab === 'Đổi quà' ? <div className="gift-grid">
+          {rewards.map((reward) => <article className="card gift-card" key={reward.name}>
+            <button
+              type="button"
+              className="gift-image-button"
+              aria-label={`Phóng to ảnh: ${reward.name}`}
+              onClick={() => setSelectedReward(reward)}
+            >
+              <img src={reward.image} alt={reward.imageAlt} />
+            </button>
+            <h3>{reward.name}</h3>
+            <p>Phần quà xanh dành cho bạn</p>
+            <div className="gift-cost"><b>{reward.points}</b> điểm</div>
+            <Button disabled={points < reward.points} variant={points >= reward.points ? 'primary' : ''} onClick={() => { setPoints((value) => value - reward.points); onNotify(`Đã đổi ${reward.name} (demo).`); }}>{points >= reward.points ? 'Đổi quà' : 'Chưa đủ điểm'}</Button>
+          </article>)}
+        </div> : tab === 'Lịch sử đóng góp' ? <section className="card contribution-list">
+          <div className="section-heading"><div><h2>Đóng góp gần đây</h2><p>Mỗi lượt xác nhận được cộng 10 điểm</p></div></div>
+          {['Chợ Cồn · Điện thoại cũ', 'Công viên 29/3 · Pin và sạc', 'ĐH Bách khoa · Tai nghe'].map((item, index) => <div className="contribution-row" key={item}><span className="contribution-icon"><Icon name="recycling" /></span><span><b>{item}</b><small>{index + 1} ngày trước</small></span><strong>+10 điểm</strong></div>)}
+        </section> : <section className="card personal-info">
+          <h2>Thông tin cá nhân</h2>
+          <div><span>Họ và tên</span><b>Nguyễn Minh Anh</b></div>
+          <div><span>Email</span><b>minhanh@example.com</b></div>
+          <div><span>Vai trò</span><b>Thành viên E-Bin</b></div>
+        </section>}
+      </section>
+    </div>
+    {selectedReward && <div className="gift-preview-backdrop" onClick={() => setSelectedReward(null)}>
+      <div
+        className="gift-preview"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Ảnh phần quà: ${selectedReward.name}`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <button type="button" className="gift-preview-close" aria-label="Đóng ảnh" onClick={() => setSelectedReward(null)}>
+          <Icon name="close" />
+        </button>
+        <img src={selectedReward.image} alt={selectedReward.imageAlt} />
+      </div>
+    </div>}
+  </>;
+}
+
+function UserHomePage({ bins, onNavigate }) {
+  const featuredBins = bins.slice(0, 3);
+
+  return (
+    <div className="user-home">
+      <section className="user-home-hero card">
+        <div className="user-home-copy">
+          <span className="eyebrow">SMART E-BIN · ĐÀ NẴNG</span>
+          <h1>Đồ điện tử cũ,<br /><em>gửi đúng nơi.</em></h1>
+          <p>Smart E-Bin giúp bạn tìm thùng thu gom thiết bị điện tử gần mình, kiểm tra tình trạng điểm thu gom và gửi đồ cũ đến nơi xử lý phù hợp.</p>
+          <div className="user-home-actions">
+            <Button variant="primary" onClick={() => onNavigate('find')}><Icon name="travel_explore" />Tìm thùng gần bạn</Button>
+            <button className="home-text-button" onClick={() => onNavigate('about')}>Xem hướng dẫn <Icon name="arrow_forward" /></button>
+          </div>
+          <div className="user-home-promise"><Icon name="verified_user" />Thu gom riêng · Hạn chế ô nhiễm · Góp phần thu hồi tài nguyên</div>
+        </div>
+        <div className="user-home-art">
+          <img src={eWasteHome} alt="Minh hoạ điện thoại và thiết bị điện tử cũ được đưa vào thùng thu gom tái chế" />
+          <span className="home-art-badge"><Icon name="recycling" />Tái chế đúng cách</span>
+        </div>
+      </section>
+
+      <section className="home-impact-section" aria-labelledby="home-impact-title">
+        <div className="home-section-heading">
+          <div>
+            <span className="eyebrow">VÌ SAO CẦN THU GOM RIÊNG?</span>
+            <h2 id="home-impact-title">Một điểm đến đúng cách tạo nên khác biệt.</h2>
+          </div>
+          <p>Thiết bị cũ không nên bị bỏ lẫn với rác sinh hoạt hay tự ý tháo dỡ, đốt bỏ.</p>
+        </div>
+        <div className="home-impact-grid">
+          <article className="card home-impact-card">
+            <span className="home-benefit-icon home-benefit-safety"><Icon name="health_and_safety" /></span>
+            <h3>Hạn chế chất độc hại phát tán</h3>
+            <p>Một số thiết bị có thể chứa chì, thủy ngân hoặc cadmi. Thu gom riêng giúp giảm nguy cơ phát tán khi xử lý sai cách.</p>
+          </article>
+          <article className="card home-impact-card">
+            <span className="home-benefit-icon home-benefit-resources"><Icon name="diamond" /></span>
+            <h3>Giữ lại tài nguyên có giá trị</h3>
+            <p>Đồng, nhôm, vàng, bạc và các vật liệu khác có thể được thu hồi khi thiết bị đến đúng quy trình xử lý.</p>
+          </article>
+          <article className="card home-impact-card">
+            <span className="home-benefit-icon home-benefit-access"><Icon name="location_on" /></span>
+            <h3>Dễ tìm nơi tiếp nhận hơn</h3>
+            <p>Bản đồ và trạng thái thùng giúp bạn chủ động chọn điểm thu gom, thay vì để thiết bị cũ lâu ngày trong nhà.</p>
+          </article>
+        </div>
+      </section>
+
+      <section className="home-stat-section" aria-labelledby="home-stat-title">
+        <div className="home-stat-heading">
+          <span className="eyebrow">BỨC TRANH RÁC THẢI ĐIỆN TỬ</span>
+          <h2 id="home-stat-title">Khoảng cách thu gom vẫn còn lớn.</h2>
+        </div>
+        <div className="home-stat-grid">
+          <article className="home-stat-card">
+            <strong>62 <small>triệu tấn</small></strong>
+            <span>Rác thải điện tử phát sinh trên toàn cầu trong năm 2022.</span>
+          </article>
+          <article className="home-stat-card">
+            <strong>22,3<small>%</small></strong>
+            <span>Được ghi nhận là thu gom và tái chế chính thức trên toàn cầu.</span>
+          </article>
+          <article className="home-stat-card">
+            <strong>516.000 <small>tấn</small></strong>
+            <span>Lượng phát sinh tại Việt Nam năm 2022 theo ước tính của báo cáo.</span>
+          </article>
+        </div>
+        <p className="home-stat-source">
+          Nguồn: <a href="https://ewastemonitor.info/the-global-e-waste-monitor-2024/" target="_blank" rel="noreferrer">The Global E-waste Monitor 2024 (UNITAR &amp; ITU)</a>.
+          Số liệu Việt Nam là ước tính, không phải kết quả đo trực tiếp của nhóm; các nguồn có thể khác nhau theo năm và phương pháp thống kê.
+        </p>
+      </section>
+
+      <section className="home-steps-section" aria-labelledby="home-steps-title">
+        <div className="home-section-heading">
+          <div>
+            <span className="eyebrow">BẮT ĐẦU THẬT ĐƠN GIẢN</span>
+            <h2 id="home-steps-title">Ba bước để gửi đồ cũ đúng nơi.</h2>
+          </div>
+          <Button onClick={() => onNavigate('find')}>Mở bản đồ thu gom <Icon name="arrow_forward" /></Button>
+        </div>
+        <div className="home-steps-grid">
+          <article className="home-step-card"><span>01</span><Icon name="travel_explore" /><h3>Tìm điểm gần bạn</h3><p>Mở bản đồ để xem vị trí các thùng thu gom E-Bin.</p></article>
+          <article className="home-step-card"><span>02</span><Icon name="fact_check" /><h3>Kiểm tra tình trạng</h3><p>Xem trạng thái điểm và hướng dẫn tiếp nhận trước khi ghé.</p></article>
+          <article className="home-step-card"><span>03</span><Icon name="recycling" /><h3>Gửi riêng thiết bị cũ</h3><p>Không đốt, tháo dỡ hoặc bỏ lẫn thiết bị điện tử vào rác sinh hoạt.</p></article>
+        </div>
+      </section>
+
+      <section className="home-points-section" aria-labelledby="home-points-title">
+        <div className="home-section-heading">
+          <div>
+            <span className="eyebrow">KẾT NỐI VỚI ĐIỂM THU GOM</span>
+            <h2 id="home-points-title">Bắt đầu từ những địa điểm quanh bạn.</h2>
+          </div>
+          <button className="home-text-button" onClick={() => onNavigate('find')}>Xem tất cả điểm <Icon name="arrow_forward" /></button>
+        </div>
+        <div className="home-points-grid">
+          {featuredBins.map((bin) => <article className="card home-point-card" key={bin.id}>
+            <img src={bin.image} alt={`Khu vực gần điểm thu gom ${bin.name}`} />
+            <div className="home-point-info">
+              <Status tone={bin.status === 'Offline' ? 'gray' : bin.status === 'Đầy' ? 'amber' : 'green'}>{bin.status}</Status>
+              <h3>{bin.name}</h3>
+              <p><Icon name="location_on" />{bin.address}</p>
+              <button onClick={() => onNavigate('find')}>Xem trên bản đồ <Icon name="arrow_forward" /></button>
+            </div>
+          </article>)}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function AboutPage() {
