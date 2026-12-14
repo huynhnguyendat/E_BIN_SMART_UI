@@ -4,6 +4,10 @@ import dragonBridge from '../assets/dragon-bridge.png';
 import vincom from '../assets/vincom-plaza.png';
 import airport from '../assets/da-nang-airport.png';
 import school from '../assets/phan-chau-trinh-school.png';
+import recycledPen from '../assets/rewards/but_bi_tai_che.jpg';
+import canvasBag from '../assets/rewards/tui_vai_canvas.jpg';
+import miniPlant from '../assets/rewards/cay_xanh_mini.jpg';
+import milkTeaVoucher from '../assets/rewards/tra_sua_30k.jpg';
 
 export const roles = {
   admin: { label: 'Quản trị viên', shortLabel: 'Quản trị', icon: 'admin_panel_settings' },
@@ -132,8 +136,8 @@ export const members = [
 ];
 
 export const rewards = [
-  { name: 'Bút bi tái chế', points: 50, icon: 'edit' },
-  { name: 'Túi vải canvas', points: 120, icon: 'shopping_bag' },
-  { name: 'Cây xanh mini', points: 200, icon: 'psychiatry' },
-  { name: 'Voucher trà sữa 30k', points: 300, icon: 'local_cafe' },
+  { name: 'Bút bi tái chế', points: 50, icon: 'edit', image: recycledPen, imageAlt: 'Bút bi làm từ vật liệu tái chế' },
+  { name: 'Túi vải canvas', points: 120, icon: 'shopping_bag', image: canvasBag, imageAlt: 'Túi vải canvas màu be' },
+  { name: 'Cây xanh mini', points: 200, icon: 'psychiatry', image: miniPlant, imageAlt: 'Chậu cây xanh mini' },
+  { name: 'Voucher trà sữa 30k', points: 300, icon: 'local_cafe', image: milkTeaVoucher, imageAlt: 'Ly trà sữa cùng voucher 30 nghìn đồng' },
 ];
