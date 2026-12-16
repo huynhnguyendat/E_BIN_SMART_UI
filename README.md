@@ -40,3 +40,11 @@ npm.cmd install
 Demo accounts use the existing email/password pairs (`123456`) shown on the sign-in screen. Use the role selector in the top bar to switch between admin, collector, and user views.
 
 The existing `EBIN.HTML` is kept as a reference while the React interface is developed.
+
+## Cai dat PWA tren iPhone/iPad
+
+1. Dung Safari mo dia chi HTTPS cua ung dung trong cung mang LAN.
+2. Tin/chon certificate phat trien neu trinh duyet can xac nhan.
+3. Nhan nut Chia se, roi chon **Them vao man hinh chinh**.
+
+Ban build san pham PWA bang lenh `npm.cmd run build` va phuc vu thu muc `dist` qua HTTPS. Service worker chi duoc dang ky o build san pham.
