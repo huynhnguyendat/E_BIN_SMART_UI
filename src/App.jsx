@@ -29,9 +29,12 @@ const adminNav = [
   { id: 'about', label: 'Hướng dẫn', icon: 'eco', group: 'Thông tin' },
 ];
 
-const collectorNav = adminNav.filter(({ id }) =>
-  ['overview', 'map', 'alerts', 'route', 'image-analysis', 'leaderboard', 'about'].includes(id),
-);
+const collectorNav = [
+  ...adminNav.filter(({ id }) =>
+    ['overview', 'map', 'alerts', 'route', 'image-analysis', 'leaderboard', 'about'].includes(id),
+  ),
+  { id: 'collector-access', label: 'Thu gom điện tử', icon: 'recycling', group: 'Vận hành' },
+];
 const userNav = [
   { id: 'home', label: 'Trang chủ', icon: 'home', group: 'Khám phá' },
   { id: 'use-bin', label: 'Dùng thùng', icon: 'pin_drop', group: 'Khám phá' },
@@ -51,6 +54,7 @@ const mobileNavLabels = {
   map: 'Bản đồ',
   alerts: 'Cảnh báo',
   route: 'Lộ trình',
+  'collector-access': 'Thu gom điện tử',
 };
 
 const pageTitles = {
@@ -60,6 +64,7 @@ const pageTitles = {
   map: 'Bản đồ thùng rác',
   alerts: 'Cảnh báo',
   route: 'Lộ trình thu gom',
+  'collector-access': 'Thu gom điện tử',
   'image-analysis': 'Phân tích hình ảnh',
   stats: 'Thống kê & báo cáo',
   devices: 'Quản lý thiết bị',
@@ -79,6 +84,7 @@ const mobilePageTitles = {
   map: 'Bản đồ',
   alerts: 'Cảnh báo',
   route: 'Lộ trình',
+  'collector-access': 'Thu gom',
   'image-analysis': 'Phân tích',
   stats: 'Thống kê',
   devices: 'Thiết bị',
@@ -343,7 +349,7 @@ function App() {
   const nav = publicDemo ? roleNav.filter(({ id }) => id !== 'image-analysis') : roleNav;
   const mobileNav = role === 'user'
     ? userNav.filter(({ id }) => ['home', 'use-bin', 'find', 'profile'].includes(id))
-    : nav.filter(({ id }) => ['overview', 'map', 'alerts', 'route'].includes(id));
+    : nav.filter(({ id }) => ['overview', 'map', 'alerts', 'route', 'collector-access'].includes(id));
 
   useEffect(() => {
     if (!mobileMenu) return undefined;
@@ -554,6 +560,7 @@ function App() {
     }
     if (page === 'home' && role === 'user') return <UserHomePage bins={bins} onNavigate={navigate} />;
     if (page === 'use-bin' && role === 'user') return <UseBinPage />;
+    if (page === 'collector-access' && role === 'collector') return <CollectorAccessPage bins={bins} />;
     if (page === 'overview') return <OverviewPage role={role} bins={bins} alerts={alerts} onNavigate={navigate} onSelect={setSelectedBin} />;
     if (page === 'map') return <MapPage bins={bins} onSelect={setSelectedBin} />;
     if (page === 'alerts') return <AlertsPage alerts={alerts} filter={alertFilter} setFilter={setAlertFilter} onResolve={resolveAlert} onSelectBin={setSelectedBin} />;
@@ -1434,6 +1441,192 @@ function UseBinPage() {
   );
 }
 
+function CollectorAccessPage({ bins }) {
+  const [binId, setBinId] = useState('');
+  const [sessionId, setSessionId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [step, setStep] = useState('select');
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpSkippedForTest, setOtpSkippedForTest] = useState(false);
+  const selectedBin = bins.find((bin) => bin.id === binId);
+
+  const startSession = async (bin) => {
+    if (isSubmitting || !bin) return;
+    setIsSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/bin-sessions/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purpose: 'collector',
+          binId: bin.id,
+          address: bin.address,
+        }),
+      });
+      const payload = await readApiResponse(response);
+      if (typeof payload.sessionId !== 'string' || !payload.sessionId) {
+        throw new Error('API không trả về phiên thu gom hợp lệ.');
+      }
+      setBinId(bin.id);
+      setSessionId(payload.sessionId);
+      setOtp('');
+      setOtpSkippedForTest(false);
+      setStep('otp');
+    } catch (requestError) {
+      setBinId('');
+      setError(requestError instanceof Error ? requestError.message : 'Không thể bắt đầu thu gom.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const verifyOtp = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/bin-sessions/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, code: otp }),
+      });
+      const payload = await readApiResponse(response);
+      if (payload.status !== 'awaiting_rfid') {
+        throw new Error('Thùng chưa sẵn sàng quét thẻ RFID. Vui lòng thử lại.');
+      }
+      setStep('rfid');
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Không thể xác nhận OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const skipOtpForTest = async () => {
+    if (isSubmitting || !sessionId) return;
+    setIsSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch('/api/bin-sessions/skip-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+      const payload = await readApiResponse(response);
+      if (payload.status !== 'awaiting_rfid' || payload.bypassed !== true) {
+        throw new Error('Không thể bỏ qua OTP để kiểm thử quét thẻ.');
+      }
+      setOtpSkippedForTest(true);
+      setStep('rfid');
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Không thể bỏ qua OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const resetFlow = () => {
+    setSessionId('');
+    setOtp('');
+    setOtpSkippedForTest(false);
+    setError('');
+    setStep('select');
+  };
+
+  return (
+    <>
+      <PageIntro
+        eyebrow="DÀNH CHO ĐƠN VỊ THU GOM"
+        title="Mở thùng thu gom điện tử"
+        description="Chọn đúng vị trí thùng, xác nhận OTP trên OLED rồi quét thẻ RFID đã đăng ký để mở nắp."
+      />
+      <section className="card use-bin-card">
+        <div className="use-bin-steps" aria-label="Các bước thu gom">
+          <span className={step === 'select' ? 'use-bin-step-active' : ''}><b>1</b> Chọn thùng</span>
+          <span className={step === 'otp' ? 'use-bin-step-active' : ''}><b>2</b> Xác nhận OTP</span>
+          <span className={step === 'rfid' ? 'use-bin-step-active' : ''}><b>3</b> Quét thẻ RFID</span>
+        </div>
+        {step === 'select' && (
+          <div className="use-bin-form">
+            <label htmlFor="collector-bin">Vị trí thùng cần thu gom</label>
+            <select
+              id="collector-bin"
+              value={binId}
+              onChange={(event) => {
+                const bin = bins.find((item) => item.id === event.target.value);
+                setBinId(event.target.value);
+                if (bin) startSession(bin);
+              }}
+              disabled={isSubmitting}
+              required
+            >
+              <option value="" disabled>Chọn thùng trên bản đồ</option>
+              {bins.map((bin) => (
+                <option key={bin.id} value={bin.id}>{bin.id} — {bin.name} · {bin.address}</option>
+              ))}
+            </select>
+            <p className="use-bin-hint"><Icon name="info" />Chọn thùng để tạo phiên và gửi OTP tới OLED ESP_1.</p>
+            {isSubmitting && <p className="use-bin-hint">Đang kết nối với thùng...</p>}
+          </div>
+        )}
+        {step === 'otp' && selectedBin && (
+          <form className="use-bin-form" onSubmit={verifyOtp}>
+            <div className="use-bin-instruction">
+              <Icon name="pin_drop" />
+              <span>
+                <b>{selectedBin.id} · {selectedBin.name}</b>
+                <small>Nhập mã 6 số đang hiển thị trên OLED của ESP_1.</small>
+              </span>
+            </div>
+            <label htmlFor="collector-otp">Mã OTP</label>
+            <input
+              id="collector-otp"
+              className="use-bin-otp"
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={otp}
+              onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="••••••"
+              required
+            />
+            <Button type="submit" variant="primary" disabled={isSubmitting || otp.length !== 6}>
+              <Icon name="lock_open" />{isSubmitting ? 'Đang xác nhận...' : 'Xác nhận OTP'}
+            </Button>
+            <Button
+              type="button"
+              className="use-bin-reset"
+              onClick={skipOtpForTest}
+              disabled={isSubmitting}
+            >
+              <Icon name="science" />{isSubmitting ? 'Đang bật chế độ test...' : 'Bỏ qua OTP (test quét thẻ)'}
+            </Button>
+          </form>
+        )}
+        {step === 'rfid' && selectedBin && (
+          <section className="use-bin-camera-guide" aria-labelledby="collector-rfid-title">
+            <span className="use-bin-camera-guide-icon"><Icon name="nfc" /></span>
+            <h2 id="collector-rfid-title">Đang chờ thẻ RFID hợp lệ</h2>
+            <p>
+              {otpSkippedForTest ? 'Đã bỏ qua OTP ở chế độ kiểm thử' : 'OTP đã được xác nhận'}
+              {' '}cho {selectedBin.id} · {selectedBin.name}. ESP_2 chỉ mở nắp khi đọc đúng thẻ đã cấu hình.
+            </p>
+            <Button className="use-bin-reset" onClick={resetFlow}><Icon name="restart_alt" />Kết thúc phiên</Button>
+          </section>
+        )}
+        {error && <p className="use-bin-error" role="alert"><Icon name="error" />{error}</p>}
+        {step !== 'select' && step !== 'rfid' && (
+          <Button className="use-bin-reset" onClick={resetFlow}><Icon name="restart_alt" />Bắt đầu lại</Button>
+        )}
+      </section>
+    </>
+  );
+}
+
 function LeaderboardPage({ isDemo }) {
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -1588,7 +1781,7 @@ const detailCollectionHistory = [
   ['10:34:57 9/11/2026', '12.4 kg', 'Đơn vị Môi trường ĐN'],
 ];
 
-function BinFillChart({ range, readings }) {
+function BinFillChart({ range, readings, chartId }) {
   const isWeek = range === '7 ngày';
   const cutoff = Date.now() - (isWeek ? 7 : 1) * 24 * 60 * 60 * 1000;
   const visibleReadings = readings.filter((reading) => new Date(reading.timestamp).getTime() >= cutoff);
@@ -1619,7 +1812,7 @@ function BinFillChart({ range, readings }) {
       </div>
       <svg className="bin-fill-chart" viewBox="0 0 720 190" role="img" aria-label={`Biểu đồ mức đầy trong ${range}`}>
         <defs>
-          <linearGradient id="bin-fill-gradient" x1="0" x2="0" y1="0" y2="1">
+          <linearGradient id={`bin-fill-gradient-${chartId}`} x1="0" x2="0" y1="0" y2="1">
             <stop offset="0%" stopColor="#239b75" stopOpacity=".2" />
             <stop offset="100%" stopColor="#239b75" stopOpacity=".04" />
           </linearGradient>
@@ -1628,7 +1821,7 @@ function BinFillChart({ range, readings }) {
           const y = bottom - (value / 100) * (bottom - top);
           return <line key={value} x1={left} x2={right} y1={y} y2={y} className="bin-chart-grid" />;
         })}
-        <polygon points={`${left},${bottom} ${linePoints} ${right},${bottom}`} fill="url(#bin-fill-gradient)" />
+        <polygon points={`${left},${bottom} ${linePoints} ${right},${bottom}`} fill={`url(#bin-fill-gradient-${chartId})`} />
         <polyline points={linePoints} className="bin-chart-line" />
         {points.map(({ x, y }, index) => <circle key={index} cx={x} cy={y} r="2.5" className="bin-chart-dot" />)}
         {tickIndexes.map((index, tick) => (
@@ -1641,14 +1834,49 @@ function BinFillChart({ range, readings }) {
   );
 }
 
+function BinCompartmentMeter({ title, source, fill, variant }) {
+  const safeFill = typeof fill === 'number' ? Math.min(100, Math.max(0, fill)) : null;
+  const tone = safeFill >= 85 ? 'red' : safeFill >= 60 ? 'amber' : 'green';
+
+  return (
+    <div className={`bin-compartment-meter bin-compartment-${variant}`}>
+      <div className="bin-compartment-meter-heading">
+        <strong>{title}</strong>
+        <span>{source}</span>
+      </div>
+      <div className="bin-compartment-meter-reading">
+        <strong className={`text-${tone}`}>
+          {safeFill === null ? '—' : `${Math.round(safeFill)}%`}
+        </strong>
+        <span>{safeFill === null ? 'Chưa có dữ liệu' : 'Mức đầy hiện tại'}</span>
+      </div>
+      <div
+        className={`bin-compartment-track text-${tone}`}
+        role="progressbar"
+        aria-label={`Mức đầy ${title}`}
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={safeFill ?? undefined}
+        aria-valuetext={safeFill === null ? 'Chưa có dữ liệu' : `${Math.round(safeFill)}%`}
+      >
+        <span style={{ width: `${safeFill ?? 0}%` }} />
+      </div>
+    </div>
+  );
+}
+
 function BinPage({ bin, onBack, onCollect, onTelemetry }) {
   const [range, setRange] = useState('24 giờ');
   const [buzzerOn, setBuzzerOn] = useState(false);
   const [telemetry, setTelemetry] = useState(null);
   const [telemetryError, setTelemetryError] = useState('');
   const fillPercent = telemetry?.fillPercent;
-  const fillTone = fillPercent >= 85 ? 'red' : fillPercent >= 60 ? 'amber' : 'green';
-  const fillHeight = ((fillPercent || 0) / 100) * 74;
+  const oldBatteryFill = telemetry?.oldBatteryFillPercent !== undefined
+    ? telemetry.oldBatteryFillPercent
+    : fillPercent;
+  const electronicCircuitFill = telemetry?.electronicCircuitFillPercent ?? null;
+  const oldBatteryHistory = telemetry?.oldBatteryHistory ?? telemetry?.history ?? [];
+  const electronicCircuitHistory = telemetry?.electronicCircuitHistory ?? [];
 
   useEffect(() => {
     let active = true;
@@ -1669,7 +1897,15 @@ function BinPage({ bin, onBack, onCollect, onTelemetry }) {
           const latest = await response.json();
           if (active) {
             setTelemetry(latest);
-            setTelemetryError(latest.online ? '' : 'Thiết bị đã mất kết nối.');
+            let connectionError = '';
+            if (!latest.online) {
+              connectionError = 'Thiết bị đã mất kết nối.';
+            } else if (latest.controlOnline === false) {
+              connectionError = 'ESP32 điều khiển nắp đã mất kết nối.';
+            } else if (latest.sensorOnline === false) {
+              connectionError = 'Cảm biến mức rác đã mất kết nối.';
+            }
+            setTelemetryError(connectionError);
             onTelemetry(latest);
           }
         }
@@ -1703,7 +1939,7 @@ function BinPage({ bin, onBack, onCollect, onTelemetry }) {
       <div className="bin-detail-grid">
         <section className="card bin-history-card">
           <div className="section-heading">
-            <div><h2>Mức đầy</h2><p>Lịch sử mức đầy của thiết bị</p></div>
+            <div><h2>Lịch sử mức đầy theo ngăn</h2><p>Theo dõi riêng từng cảm biến</p></div>
             <div className="segmented-control bin-range-control" role="group" aria-label="Khoảng thời gian biểu đồ">
               {['24 giờ', '7 ngày'].map((option) => (
                 <button key={option} className={range === option ? 'selected' : ''} aria-pressed={range === option} onClick={() => setRange(option)}>
@@ -1712,26 +1948,39 @@ function BinPage({ bin, onBack, onCollect, onTelemetry }) {
               ))}
             </div>
           </div>
-          {telemetry?.history?.length
-            ? <BinFillChart range={range} readings={telemetry.history} />
-            : <p className="bin-no-history">Chưa có lịch sử mức đầy từ ESP32.</p>}
+          <div className="bin-history-series">
+            <div>
+              <h3>Ngăn pin cũ</h3>
+              {oldBatteryHistory.length
+                ? <BinFillChart chartId="old-battery" range={range} readings={oldBatteryHistory} />
+                : <p className="bin-no-history">Chưa có lịch sử cảm biến ngăn pin cũ.</p>}
+            </div>
+            <div>
+              <h3>Ngăn mạch điện tử</h3>
+              {electronicCircuitHistory.length
+                ? <BinFillChart chartId="electronic-circuit" range={range} readings={electronicCircuitHistory} />
+                : <p className="bin-no-history">Chưa có lịch sử cảm biến ngăn mạch điện tử.</p>}
+            </div>
+          </div>
         </section>
 
         <section className="card bin-control-card">
           <div className="bin-live-summary">
-            <svg className="bin-level-illustration" viewBox="0 0 80 112" role="img" aria-label={`Mức đầy ${fillPercent ?? 'chưa có dữ liệu'}%`}>
-              <defs>
-                <clipPath id={`bin-fill-${bin.id}`}>
-                  <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" />
-                </clipPath>
-              </defs>
-              <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" fill="#fff" stroke="#25a17b" strokeWidth="2" />
-              <rect x="14" y={95 - fillHeight} width="52" height={fillHeight + 2} fill={fillTone === 'red' ? '#e98771' : fillTone === 'amber' ? '#f2c95e' : '#6bb58b'} clipPath={`url(#bin-fill-${bin.id})`} />
-              <path d="M13 21 H67 L62 94 Q61 100 56 100 H24 Q19 100 18 94 Z" fill="none" stroke="#25a17b" strokeWidth="2" />
-              <rect x="8" y="12" width="64" height="8" rx="4" fill="#fff" stroke="#25a17b" strokeWidth="2" />
-            </svg>
+            <div className="bin-compartment-meters">
+              <BinCompartmentMeter
+                title="Ngăn pin cũ"
+                source="ESP32 chính · GPIO 32/33"
+                fill={oldBatteryFill}
+                variant="battery"
+              />
+              <BinCompartmentMeter
+                title="Ngăn mạch điện tử"
+                source="ESP32 thứ hai · GPIO 5/18"
+                fill={electronicCircuitFill}
+                variant="circuit"
+              />
+            </div>
             <div className="bin-live-copy">
-              <strong className={`bin-live-percent text-${fillTone}`}>{fillPercent === null || fillPercent === undefined ? '—' : `${Math.round(fillPercent)}%`}</strong>
               <span>RSSI {telemetry ? `${telemetry.rssi} dBm` : '—'} · nắp: {telemetry ? (telemetry.lidOpen ? 'mở' : 'đóng') : 'chưa có dữ liệu'}</span>
               <span>Online lần cuối: {telemetry?.lastSeen ? new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(telemetry.lastSeen)) : 'chưa kết nối'}</span>
               <span>Tổng lượt bỏ rác (thiết bị báo): {bin.events}</span>
