@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import eWasteHome from '../assets/e-waste-home.svg';
-import binCameraGuide from '../assets/bin-camera-guide.svg';
 import {
   collectors as initialCollectors,
   demoAccounts,
@@ -14,6 +13,14 @@ import {
 } from './data.js';
 
 const publicDemo = import.meta.env.MODE === 'public-demo';
+const TRAINED_ANALYSIS_MODE = 'model';
+const DEFAULT_ANALYSIS_CALIBRATION = {
+  weightPcb: 0.45,
+  weightDetail: 0.45,
+  weightGold: 0.10,
+  thresholdMaybe: 40,
+  thresholdBoard: 60,
+};
 
 const adminNav = [
   { id: 'overview', label: 'Tổng quan', icon: 'space_dashboard', group: 'Vận hành' },
@@ -954,26 +961,15 @@ function ImageAnalysisPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [apiStatus, setApiStatus] = useState('checking');
   const [modelInfo, setModelInfo] = useState(null);
-  const [analysisMode, setAnalysisMode] = useState('model');
-  const [calibration, setCalibration] = useState({
-    weightPcb: 0.45,
-    weightDetail: 0.45,
-    weightGold: 0.10,
-    thresholdMaybe: 40,
-    thresholdBoard: 60,
-  });
-  const videoRef = useRef(null);
+  const [analysisMode, setAnalysisMode] = useState(TRAINED_ANALYSIS_MODE);
+  const [calibration, setCalibration] = useState(() => ({ ...DEFAULT_ANALYSIS_CALIBRATION }));
+  const [cameraStreamUrl, setCameraStreamUrl] = useState('');
   const fileInputRef = useRef(null);
 
   useEffect(() => {
     if (!previewUrl) return undefined;
     return () => URL.revokeObjectURL(previewUrl);
   }, [previewUrl]);
-
-  useEffect(() => () => {
-    const stream = videoRef.current?.srcObject;
-    stream?.getTracks().forEach((track) => track.stop());
-  }, []);
 
   const checkApi = async () => {
     setApiStatus('checking');
@@ -1002,37 +998,15 @@ function ImageAnalysisPage() {
       return undefined;
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 240;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      setAnalysisError('Trình duyệt không tạo được khung hình để phân tích.');
-      return undefined;
-    }
-
     let active = true;
     let timeoutId;
     let requestController;
     const analyzeNextFrame = async () => {
       if (!active) return;
-      const video = videoRef.current;
-      if (!video?.videoWidth || video.readyState < 2) {
-        timeoutId = window.setTimeout(analyzeNextFrame, 100);
-        return;
-      }
-
       let nextDelay = 125;
       try {
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const image = await new Promise((resolve, reject) => {
-          canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Không tạo được ảnh camera.')), 'image/jpeg', 0.75);
-        });
-        if (!active) return;
-
         const formData = new FormData();
-        formData.append('image', image, 'live-camera.jpg');
-        formData.append('source', 'camera');
+        formData.append('source', 'server_camera');
         formData.append('mode', analysisMode);
         Object.entries(calibration).forEach(([key, value]) => formData.append(key, String(value)));
         requestController = new AbortController();
@@ -1080,35 +1054,21 @@ function ImageAnalysisPage() {
   }, [analysisMode, apiStatus, calibration, cameraOn, modelInfo?.modelLoaded]);
 
   const stopCamera = () => {
-    const video = videoRef.current;
-    video?.srcObject?.getTracks().forEach((track) => track.stop());
-    if (video) video.srcObject = null;
     setCameraOn(false);
   };
 
   const startCamera = async () => {
     setCameraError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Trình duyệt không hỗ trợ camera. Hãy dùng bản mới của Chrome hoặc Edge.');
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        setImageFile(null);
-        setPreviewUrl('');
-        setResult(null);
-        setCameraOn(true);
-      } else {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      const response = await fetch('/api/camera/status');
+      await readApiResponse(response);
+      setCameraStreamUrl(`/api/camera/stream?t=${Date.now()}`);
+      setImageFile(null);
+      setPreviewUrl('');
+      setResult(null);
+      setCameraOn(true);
     } catch (error) {
-      setCameraError(`Không mở được camera: ${error instanceof Error ? error.message : 'Lỗi không xác định'}`);
+      setCameraError(error instanceof Error ? error.message : 'Không kết nối được webcam máy chủ.');
     }
   };
 
@@ -1134,24 +1094,10 @@ function ImageAnalysisPage() {
   };
 
   const captureImage = async () => {
-    const video = videoRef.current;
-    if (!video?.videoWidth || !video.videoHeight) {
-      setCameraError('Camera chưa sẵn sàng. Hãy đợi hình ảnh xuất hiện rồi chụp lại.');
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      setCameraError('Trình duyệt không tạo được khung hình để chụp.');
-      return;
-    }
-    context.drawImage(video, 0, 0);
     try {
-      const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob((image) => image ? resolve(image) : reject(new Error('Không tạo được ảnh chụp.')), 'image/jpeg', 0.9);
-      });
+      const response = await fetch('/api/camera/frame');
+      if (!response.ok) await readApiResponse(response);
+      const blob = await response.blob();
       useImage(new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' }), 'camera');
       stopCamera();
     } catch (error) {
@@ -1215,7 +1161,7 @@ function ImageAnalysisPage() {
             <span className="mini-select"><Icon name="center_focus_strong" />Vùng giữa 62%</span>
           </div>
           <div className="analysis-preview">
-            <video ref={videoRef} className={cameraOn ? '' : 'analysis-video-hidden'} autoPlay playsInline muted aria-label="Xem trước camera" />
+            {cameraOn && <img src={cameraStreamUrl} alt="Webcam máy chủ đang phát trực tiếp" onError={() => { setCameraOn(false); setCameraError('Mất kết nối với luồng webcam máy chủ.'); }} />}
             {!cameraOn && (previewUrl
               ? <img src={previewUrl} alt="Ảnh đã chọn để phân tích" />
               : <div className="analysis-empty"><Icon name="add_a_photo" /><b>Chưa có ảnh</b><span>Bật camera hoặc chọn ảnh từ thiết bị</span></div>)}
@@ -1340,6 +1286,140 @@ function UseBinPage() {
   const [step, setStep] = useState('address');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState('idle');
+  const [scanResult, setScanResult] = useState(null);
+  const [modelStatus, setModelStatus] = useState('idle');
+  const [modelAccuracy, setModelAccuracy] = useState(null);
+  const [modelCheckAttempt, setModelCheckAttempt] = useState(0);
+  const [cameraStreamUrl, setCameraStreamUrl] = useState('');
+  const cameraRequestIdRef = useRef(0);
+  const scanSucceeded = scanResult?.itemApproved && scanResult?.lidOpenCommandSent;
+
+  useEffect(() => {
+    if (step !== 'scan') return undefined;
+
+    let active = true;
+    const checkModel = async () => {
+      setModelStatus('checking');
+      try {
+        const response = await fetch('/api/health');
+        const health = await readApiResponse(response);
+        if (!active) return;
+        if (health.modelLoaded !== true) {
+          setModelStatus('missing');
+          setError('API chưa nạp model đã huấn luyện; để tránh sai kết quả, hệ thống không dùng heuristic thay thế.');
+          return;
+        }
+        setModelAccuracy(health.modelAccuracy);
+        setError('');
+        setModelStatus('ready');
+      } catch (modelError) {
+        if (active) {
+          setModelStatus('error');
+          setError(modelError instanceof Error ? modelError.message : 'Không kiểm tra được model AI.');
+        }
+      }
+    };
+
+    checkModel();
+    return () => {
+      active = false;
+    };
+  }, [modelCheckAttempt, step]);
+
+  const stopGuidedCamera = useCallback((nextStatus) => {
+    cameraRequestIdRef.current += 1;
+    if (nextStatus) setCameraStatus(nextStatus);
+  }, []);
+
+  const startGuidedCamera = useCallback(async () => {
+    const requestId = cameraRequestIdRef.current + 1;
+    cameraRequestIdRef.current = requestId;
+    setCameraStatus('starting');
+    setError('');
+    try {
+      const response = await fetch('/api/camera/status');
+      await readApiResponse(response);
+      if (requestId !== cameraRequestIdRef.current) return;
+      setCameraStreamUrl(`/api/camera/stream?t=${Date.now()}`);
+      if (requestId === cameraRequestIdRef.current) setCameraStatus('ready');
+    } catch (cameraError) {
+      if (requestId === cameraRequestIdRef.current) {
+        setCameraStatus('error');
+        setError(cameraError instanceof Error ? cameraError.message : 'Không kết nối được webcam máy chủ.');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (step !== 'scan') return undefined;
+    startGuidedCamera();
+    return () => stopGuidedCamera();
+  }, [startGuidedCamera, step, stopGuidedCamera]);
+
+  useEffect(() => {
+    if (step !== 'scan' || cameraStatus !== 'ready' || modelStatus !== 'ready' || !sessionId) return undefined;
+
+    let active = true;
+    let timeoutId;
+    let requestController;
+    const analyzeNextFrame = async () => {
+      if (!active) return;
+      let nextDelay = 500;
+      try {
+        const formData = new FormData();
+        formData.append('source', 'guided');
+        formData.append('sessionId', sessionId);
+        formData.append('mode', TRAINED_ANALYSIS_MODE);
+        Object.entries(DEFAULT_ANALYSIS_CALIBRATION).forEach(([key, value]) => {
+          formData.append(key, String(value));
+        });
+        requestController = new AbortController();
+        const response = await fetch('/api/analyze', {
+          method: 'POST',
+          body: formData,
+          signal: requestController.signal,
+        });
+        const payload = await readApiResponse(response);
+        if (typeof payload.itemApproved !== 'boolean' || typeof payload.deviceCommandSent !== 'boolean') {
+          throw new Error('API không trả về kết quả phân tích thùng hợp lệ.');
+        }
+        if (payload.mode !== TRAINED_ANALYSIS_MODE || payload.modelLoaded !== true) {
+          throw new Error('API không phân tích bằng model đã huấn luyện.');
+        }
+
+        if (active) {
+          setScanResult(payload);
+          if (payload.itemApproved && payload.lidOpenCommandSent) {
+            setError('');
+            active = false;
+            stopGuidedCamera('complete');
+            return;
+          }
+          setError(payload.itemApproved
+            ? payload.lidOpenCommandError || 'AI đã xác nhận vật nhưng chưa gửi được lệnh đến thùng.'
+            : '');
+        }
+      } catch (analysisError) {
+        nextDelay = 1000;
+        if (active && analysisError.name !== 'AbortError') {
+          setError(analysisError instanceof Error ? analysisError.message : 'Không phân tích được khung hình webcam.');
+        }
+      } finally {
+        requestController = null;
+      }
+
+      if (active) timeoutId = window.setTimeout(analyzeNextFrame, nextDelay);
+    };
+
+    setError('');
+    analyzeNextFrame();
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+      requestController?.abort();
+    };
+  }, [cameraStatus, modelStatus, sessionId, step, stopGuidedCamera]);
 
   const startSession = async (event) => {
     event.preventDefault();
@@ -1381,6 +1461,7 @@ function UseBinPage() {
       if (payload.status !== 'awaiting_scan') {
         throw new Error('Thùng chưa sẵn sàng để quét. Vui lòng thử lại.');
       }
+      setScanResult(null);
       setStep('scan');
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Không thể xác nhận OTP.');
@@ -1394,6 +1475,7 @@ function UseBinPage() {
     setSessionId('');
     setOtp('');
     setError('');
+    setScanResult(null);
     setStep('address');
   };
 
@@ -1404,14 +1486,14 @@ function UseBinPage() {
         <div className="use-bin-steps" aria-label="Các bước sử dụng">
           <span className={step === 'address' ? 'use-bin-step-active' : ''}><b>1</b> Địa chỉ</span>
           <span className={step === 'otp' ? 'use-bin-step-active' : ''}><b>2</b> Xác nhận OTP</span>
-          <span className={step === 'scan' ? 'use-bin-step-active' : ''}><b>3</b> Camera thùng</span>
+          <span className={step === 'scan' ? 'use-bin-step-active' : ''}><b>3</b> Quét vật</span>
         </div>
         {step === 'address' && (
           <form className="use-bin-form" onSubmit={startSession}>
             <label htmlFor="use-bin-address">Địa chỉ hoặc tên thùng bạn đang đứng</label>
             <input id="use-bin-address" value={address} onChange={(event) => setAddress(event.target.value)} maxLength={160} placeholder="Ví dụ: E-Bin công viên A, đường ..." required />
             <p className="use-bin-hint"><Icon name="info" />Địa chỉ được lưu cho phiên này. Lệnh sẽ gửi đến ESP32 đang kết nối với hệ thống.</p>
-            <Button type="submit" variant="primary" disabled={isSubmitting}><Icon name="pin_drop" />{isSubmitting ? 'Đang kết nối...' : 'Xác nhận thùng'}</Button>
+            <Button type="submit" variant="primary" disabled={isSubmitting}><Icon name="pin_drop" />{isSubmitting ? 'Đang gửi OTP...' : 'Gửi OTP đến thùng'}</Button>
           </form>
         )}
         {step === 'otp' && (
@@ -1426,10 +1508,55 @@ function UseBinPage() {
           <section className="use-bin-camera-guide" aria-labelledby="use-bin-scan-title">
             <div className="use-bin-camera-guide-copy">
               <span className="use-bin-camera-guide-icon"><Icon name="center_focus_strong" /></span>
-              <h2 id="use-bin-scan-title">Đưa vật đến camera trên thùng</h2>
-              <p>Đặt vật cần bỏ trước camera được gắn trên thùng để hệ thống kiểm tra.</p>
+              <h2 id="use-bin-scan-title">Quét vật thể bằng webcam</h2>
+              <p>Đưa vật cần bỏ vào giữa khung hình. AI sẽ tự phân tích liên tục và gửi lệnh mở nắp khi nhận diện đúng.</p>
             </div>
-            <img src={binCameraGuide} alt="Mô phỏng người đưa vật điện tử trước camera của thùng rác" />
+            {scanSucceeded ? (
+              <div className="use-bin-scan-preview use-bin-scan-success" role="status">
+                <Icon name="task_alt" />
+                <b>Đã xác nhận đồ điện tử</b>
+                <span>Đang chờ mở cửa. Hãy đưa tay vào vùng cảm biến để thùng mở nắp.</span>
+              </div>
+            ) : (
+              <>
+                <div className="use-bin-scan-preview">
+                  {cameraStatus === 'ready' && <img src={cameraStreamUrl} alt="Webcam máy chủ đang quét vật thể" onError={() => { setCameraStatus('error'); setError('Mất kết nối với luồng webcam máy chủ.'); }} />}
+                  {cameraStatus !== 'ready' && (
+                    <div className="use-bin-scan-placeholder" role="status">
+                      <Icon name={cameraStatus === 'error' ? 'videocam_off' : 'videocam'} />
+                      <b>{cameraStatus === 'starting' ? 'Đang kết nối webcam máy chủ…' : cameraStatus === 'error' ? 'Webcam máy chủ chưa sẵn sàng' : 'Đã dừng webcam'}</b>
+                    </div>
+                  )}
+                  <div className="use-bin-scan-focus" aria-hidden="true" />
+                </div>
+                <div className="use-bin-scan-actions">
+                  {cameraStatus === 'error' && <Button onClick={startGuidedCamera}><Icon name="refresh" />Kết nối lại webcam máy chủ</Button>}
+                  {cameraStatus === 'ready' && (
+                    <p className="use-bin-scan-live-note" role="status">
+                      <Icon name="sensors" />
+                      {modelStatus === 'ready'
+                        ? `Đang quét bằng model đã huấn luyện${modelAccuracy == null ? '' : ` · chính xác ${modelAccuracy}%`}.`
+                        : modelStatus === 'checking'
+                          ? 'Đang kiểm tra model đã huấn luyện…'
+                          : 'Model chưa sẵn sàng để quét.'}
+                    </p>
+                  )}
+                  {(modelStatus === 'missing' || modelStatus === 'error') && (
+                    <Button onClick={() => setModelCheckAttempt((attempt) => attempt + 1)}><Icon name="refresh" />Kiểm tra lại model</Button>
+                  )}
+                </div>
+              </>
+            )}
+            {scanResult && !scanSucceeded && (
+              <div className={`use-bin-scan-result ${scanResult.itemApproved ? 'use-bin-scan-approved' : 'use-bin-scan-rejected'}`} role="status">
+                <Icon name={scanResult.itemApproved ? 'task_alt' : 'highlight_off'} />
+                <span>
+                  <b>{scanResult.itemApproved ? 'Đã xác nhận vật điện tử' : 'Đang quét — vật chưa đạt điều kiện mở nắp'}</b>
+                  <small>{scanResult.label} · Điểm phân tích {scanResult.score}%</small>
+                  {scanResult.itemApproved && scanResult.lidOpenCommandSent && <small>Lệnh đã gửi đến ESP32. Hãy đưa tay vào vùng cảm biến để nắp mở.</small>}
+                </span>
+              </div>
+            )}
             {error && <p className="use-bin-error" role="alert"><Icon name="error" />{error}</p>}
             <Button className="use-bin-reset" onClick={resetFlow}><Icon name="restart_alt" />Bắt đầu lại</Button>
           </section>
