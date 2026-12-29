@@ -12,22 +12,22 @@ The interactive map reuses the Esri ArcGIS World Street Map tile URL from `EBIN.
 
 The route planner calls the public OSRM trip endpoint to route two or more selected stops in an open route and draw it. Google Maps Directions (`api=1`) then opens only those selected stops in that order, using the current location as the origin; one selected stop is sent directly as the destination. No Google Maps API key is required.
 
-The **Phân tích hình ảnh** page posts captured or uploaded images to the Python/OpenCV API in `pc-camera/api.py` and defaults to the trained logistic model used by `pc-camera/camera-phan-loai-mach.html`. Training in the HTML page syncs `model.json` to `pc-camera/dataset/model.json`; the API checks that file for updates so React uses the latest training without restarting Flask. With the camera on, React submits 320×240 frames sequentially and refreshes the result continuously. The legacy HSV/edge heuristic remains an optional fallback; uploaded files retain their aspect ratio.
+The **Phân tích hình ảnh** page uses the trained logistic model loaded by the Python/OpenCV API. Training from the legacy HTML page syncs `model.json` to the API's dataset, and Flask checks the file for updates without restarting. Flask opens the webcam connected to the computer running the API; React displays its shared `/api/camera/stream` feed and requests analysis of frames captured by that server. This also applies to the **Dùng thùng** scan, so devices opening the PWA over the LAN do not use their own cameras. Uploaded images continue to be analyzed separately, and the legacy HSV/edge heuristic remains an optional fallback.
 
 ```powershell
-cd .\pc-camera
+cd .\ebinsmartAI
 python -m pip install -r requirements.txt
 python api.py
 ```
 
 ```powershell
-cd .\web
+cd .\ebinsmartUI
 npm.cmd run dev
 ```
 
-The Vite development server listens on all network interfaces over HTTP. On the computer, open `http://localhost:5173`; browsers treat localhost as a secure context, so camera access can work after permission is granted. Vite proxies `/api` requests to `CAMERA_API_PROXY_TARGET` (default `http://127.0.0.1:5000`), so run the Flask API locally on port 5000.
+The Vite development server listens on all network interfaces over HTTPS using `certs/lan-dev-192.168.1.2.pfx` and its matching ignored passphrase file. Open `https://192.168.1.2:5173` from a LAN device; the certificate also includes `localhost` and `127.0.0.1`. If the computer's LAN IP changes, generate a matching certificate or set `LAN_HTTPS_PFX`. Vite proxies `/api` requests to `CAMERA_API_PROXY_TARGET` (default `http://127.0.0.1:5000`), so keep Flask running on the same computer as the webcam. Flask prefers a camera with "USB" in its name and otherwise uses index 0; set `CAMERA_INDEX` before starting `api.py` to select a different camera. Do not run `camera_python.py` at the same time because the API needs exclusive access to the webcam. Allow the frontend and API ports through the computer's firewall.
 
-The preview server uses HTTPS when `web/certs/lan-dev.pfx` exists. For access from another LAN device, use the computer's LAN address and trust the self-signed certificate on that device. Keep the `.pfx` private and do not commit it.
+The preview server also uses HTTPS with the same certificate at `https://192.168.1.2:4173`. Keep the `.pfx` and passphrase private and do not commit them. To trust the development CA on iPhone/iPad, transfer `certs/lan-dev-root-ca.cer` to the device, install its profile under **Settings > General > VPN & Device Management**, then enable full trust under **Settings > General > About > Certificate Trust Settings**.
 
 For a public, read-only demo build, run `npm.cmd run build:public-demo` and serve only the generated `dist` directory with a static file server. This build hides image analysis and disables Vite's `/api` proxy; do not expose the regular development server or Flask API to the public Internet.
 
@@ -43,8 +43,8 @@ The existing `EBIN.HTML` is kept as a reference while the React interface is dev
 
 ## Cai dat PWA tren iPhone/iPad
 
-1. Dung Safari mo dia chi HTTPS cua ung dung trong cung mang LAN.
-2. Tin/chon certificate phat trien neu trinh duyet can xac nhan.
+1. Cai dat va bat full trust cho `lan-dev-root-ca.cer` nhu huong dan o tren.
+2. Dung Safari mo `https://192.168.1.2:4173` trong cung mang LAN.
 3. Nhan nut Chia se, roi chon **Them vao man hinh chinh**.
 
 Ban build san pham PWA bang lenh `npm.cmd run build` va phuc vu thu muc `dist` qua HTTPS. Service worker chi duoc dang ky o build san pham.
